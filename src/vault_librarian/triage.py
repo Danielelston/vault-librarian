@@ -1,0 +1,133 @@
+"""Drive the approval graph one note at a time.
+
+Each note is one LangGraph thread (`<batch>:<path>`) checkpointed in SQLite, so quitting or crashing
+leaves the note paused at `approve`; running the batch again resumes it without a new model call.
+"""
+
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command
+
+from vault_librarian.vault import Vault
+from vault_librarian.writer import STATE_DIR, merge_tags
+
+CHECKPOINTS = "checkpoints.sqlite"
+# Our own types stored in checkpoints. An explicit allowlist switches LangGraph from "load anything,
+# warn" to "load listed types", merged with the types in the graph's State schema. Tests run with
+# LANGGRAPH_STRICT_MSGPACK=true so an unlisted type in state fails a test instead of a resume.
+CHECKPOINT_TYPES = [("vault_librarian.schemas", "ProposalDraft")]
+
+Status = Literal["new", "paused", "done"]
+
+
+@dataclass
+class Step:
+    values: dict[str, Any]  # the note's graph state
+    pending: dict[str, Any] | None  # what `approve` is asking, or None once the note is finished
+
+
+EDIT_HELP = (
+    "folder | type | tags | links   (leave a part empty to keep it; tags comma-separated and "
+    "existing tags are always kept; links: numbers to keep, e.g. 1,3, or - for none)"
+)
+
+Defaults = tuple[str, str, list[str], list[int]]
+
+
+def edit_defaults(pending: dict[str, Any]) -> Defaults:
+    """What the edit line starts from: the proposal, with the tags that would really be written."""
+    draft = pending.get("draft") or {}
+    tags = merge_tags(pending.get("existing_tags", []), draft.get("tags", []))
+    links = list(range(1, len(pending.get("links", [])) + 1))
+    return draft.get("dest_folder", ""), draft.get("type", ""), tags, links
+
+
+def format_edit(folder: str, kind: str, tags: list[str], links: list[int]) -> str:
+    line = f"{folder} | {kind} | {', '.join(tags)}"
+    return f"{line} | {','.join(map(str, links))}" if links else line
+
+
+def parse_edit(
+    line: str, defaults: Defaults, links: list[dict[str, Any]] | None = None
+) -> dict[str, Any] | str:
+    """Parse `folder | type | tags | links` into proposal edits, or return an error to show.
+
+    `links` are the suggested links as shown at the prompt (numbered from 1); only those can be
+    kept or dropped here.
+    """
+    links = links or []
+    parts = [p.strip() for p in line.split("|")]
+    if len(parts) > 4:
+        return "too many parts: use  folder | type | tags | links"
+    parts += [""] * (4 - len(parts))
+    folder, kind, tags, keep = parts
+    if "," in folder:
+        return f"folder {folder!r} contains a comma: separate folder, type and tags with |"
+    if " " in kind:
+        return f"type {kind!r} has a space: separate folder, type and tags with |"
+    if keep in ("", None):
+        chosen = defaults[3]
+    elif keep == "-":
+        chosen = []
+    else:
+        try:
+            chosen = [int(n) for n in keep.replace(" ", "").split(",") if n]
+        except ValueError:
+            return f"links {keep!r}: give link numbers like 1,3, or - for none"
+        bad = [n for n in chosen if not 1 <= n <= len(links)]
+        if bad:
+            return f"no suggested link numbered {bad[0]}; there are {len(links)}"
+    return {
+        "dest_folder": folder or defaults[0],
+        "type": kind or defaults[1],
+        "tags": [t.strip() for t in tags.split(",") if t.strip()] if tags else defaults[2],
+        "related": [
+            {"path": links[n - 1]["path"], "reason": links[n - 1]["reason"]}
+            for n in dict.fromkeys(chosen)
+        ],
+    }
+
+
+def new_batch_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
+@contextmanager
+def open_checkpointer(vault: Vault) -> Iterator[SqliteSaver]:
+    path = vault.root / STATE_DIR / CHECKPOINTS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, check_same_thread=False)
+    try:
+        yield SqliteSaver(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES))
+    finally:
+        conn.close()
+
+
+def _config(batch: str, note_path: str) -> dict[str, Any]:
+    return {"configurable": {"thread_id": f"{batch}:{note_path}"}, "recursion_limit": 60}
+
+
+def status(graph, batch: str, note_path: str) -> Status:
+    snap = graph.get_state(_config(batch, note_path))
+    if not snap.values:
+        return "new"
+    return "paused" if snap.next else "done"
+
+
+def advance(graph, batch: str, note_path: str, answer: dict[str, Any] | None = None) -> Step:
+    """Start a note, or resume it with the human's answer. Returns where it stopped."""
+    cfg = _config(batch, note_path)
+    if answer is not None:
+        graph.invoke(Command(resume=answer), cfg)
+    elif not graph.get_state(cfg).values:
+        graph.invoke({"note_path": note_path, "batch": batch}, cfg)
+    snap = graph.get_state(cfg)
+    pending = snap.interrupts[0].value if snap.interrupts else None
+    return Step(dict(snap.values), pending)

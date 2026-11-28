@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+*.sqlite
+*.sqlite-journal
+.librarian/
+dist/
+CLAUDE.local.md

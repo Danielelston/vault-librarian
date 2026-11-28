@@ -1,0 +1,283 @@
+# vault-librarian
+
+A [LangGraph](https://langchain-ai.github.io/langgraph/) agent that files and links notes in an Obsidian
+vault. For each loose note in your `Inbox/` it proposes a folder, frontmatter properties, tags and related
+links. You approve, edit or reject each proposal, and every change it applies is logged and can be undone.
+
+It runs locally on [Ollama](https://ollama.com). It needs no API keys, has no metered spend, and your notes
+never leave the machine.
+
+## Why local
+
+This project exists to organise and maintain vaults that hold information that must never go to a public or
+hosted model. The author's vault, for example, holds resumes full of personal details (name, address, phone,
+employment history) and business plans and documents. Cloud assistants could file notes like these well, but
+filing them means sending every note to someone else's servers.
+
+The librarian keeps all of it on your machine:
+
+- The chat model and the embedding model both run in Ollama, on your hardware. The default setup makes no
+  network calls beyond your Ollama server (`localhost` unless you point `LIBRARIAN_OLLAMA_URL` elsewhere).
+- Folders listed in `LIBRARIAN_PRIVATE_FOLDERS` are never read, indexed or shown to even the local model.
+  Use this for anything that shouldn't be touched at all, such as a folder shared with other people.
+- The one cloud backend in the code is parked and off by default (see [Experimental](#experimental)). It
+  sits behind a privacy gate that lists everything before sending and always keeps private folders out.
+
+If your notes are sensitive, keep `LIBRARIAN_PROVIDER` at its default (`ollama`) and check with
+`librarian config`.
+
+<sub>If you don't mind your vault's contents going to OpenAI, there is experimental support for a ChatGPT
+subscription through `langchain-openai` (`--provider chatgpt`). It filed more accurately in testing, but it
+uses a sign-in route OpenAI's terms do not allow, so it is parked. Read
+[ChatGPT backend](#chatgpt-backend-parked-do-not-use) before you use it.</sub>
+
+## How it works
+
+1. **Read the rules.** The agent reads your vault's own conventions doc at runtime, so your rules live in
+   your vault, not in this code.
+2. **Look around.** It lists the existing folders and the `type` values each folder uses. It is shown the 5
+   most similar filed notes (local embeddings), and it can open a few notes with its tools.
+3. **Propose.** It drafts a destination and properties. Code checks the draft against facts from the vault:
+   the folder exists, the `type` is allowed, the project matches the folder. A failed check is sent back to
+   the model once. If it still fails, the note is marked as needing a human.
+4. **Ask you.** `librarian triage` shows the move and the frontmatter diff. Nothing is written until you
+   approve.
+5. **Apply and log.** One write step moves the note, edits only the frontmatter keys it changes, and can
+   append a `## Related` link list. Each change goes to an undo log first.
+
+## Requirements
+
+- Python 3.13 and [uv](https://docs.astral.sh/uv/)
+- Ollama, with a chat model and `nomic-embed-text`
+- A GPU is strongly recommended. See [Hardware and models](#hardware-and-models).
+
+## Quick start
+
+```bash
+uv sync
+cp .env.example .env                 # then set LIBRARIAN_VAULT_ROOT, ideally to a COPY of your vault
+uv run librarian doctor              # checks the vault, conventions doc, Ollama, and suggests a model for your GPU
+ollama pull qwen3:8b && ollama pull nomic-embed-text
+uv run librarian survey > draft.md   # no conventions doc yet? draft one from your vault (see below)
+uv run librarian propose             # dry run: proposals for the Inbox, nothing written
+uv run librarian triage              # file Inbox notes with your approval
+uv run librarian undo                # reverse the last change
+```
+
+All commands:
+
+| Command | Writes? | What it does |
+|---|---|---|
+| `config` | no | Show effective settings |
+| `doctor` | no | Check vault, conventions doc, private folders, hardware, Ollama models |
+| `survey` | no | Print a draft conventions doc built from your folders, types and tags |
+| `list-inbox` | no | List notes waiting in `Inbox/` |
+| `propose [PATHS]` | no | Dry-run proposals for the Inbox or the given notes |
+| `triage [PATHS]` | **yes, with approval** | Propose, ask, apply. `--batch ID` resumes a paused batch |
+| `undo` | yes | Reverse the last change (`--last N`, `--batch ID`) |
+| `history` | no | Applied and undone changes |
+| `index` | state only | Build or update the related-notes embedding index |
+| `eval` | no | Score the agent on notes you have already filed |
+
+## Configuration
+
+Settings are read from `LIBRARIAN_*` environment variables, then `./.env`, then
+`~/.config/vault-librarian/.env`. The first one found wins. Keep personal values, like your vault path and
+private folders, in the user file so they apply wherever you run the tool. `.env.example` lists them all.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LIBRARIAN_VAULT_ROOT` | *(required)* | Path to the vault. Use a copy while you try it out. |
+| `LIBRARIAN_PRIVATE_FOLDERS` | *(none)* | Comma-separated folders that are never read, indexed or sent anywhere, e.g. one shared with other people. |
+| `LIBRARIAN_EXCLUDES` | `.obsidian,.trash,Attachments,.librarian` | Folders the agent ignores. Private folders are always added. |
+| `LIBRARIAN_PROVIDER` | `ollama` | Keep `ollama` for sensitive vaults: nothing leaves the machine. |
+| `LIBRARIAN_OLLAMA_MODEL` | `qwen3:8b` | Chat model. Pull it first with `ollama pull <name>`. |
+| `LIBRARIAN_OLLAMA_NUM_CTX` | `16384` | Context window. Lower it if `ollama ps` shows CPU offload. |
+| `LIBRARIAN_OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Embedding model for related notes |
+| `LIBRARIAN_OLLAMA_URL` | `http://localhost:11434` | Ollama server, e.g. a GPU box on your network |
+| `LIBRARIAN_OLLAMA_NUM_PREDICT` | `2048` | Output token cap per call (stops runaway generations) |
+| `LIBRARIAN_OLLAMA_TIMEOUT_S` | `300` | Per-request timeout |
+
+`librarian eval --model NAME --num-ctx N` overrides the model for one eval run, so you can compare models
+before you switch.
+
+## Your vault
+
+### Built for PARA
+
+The librarian was built and tested on a [PARA](https://fortelabs.com/blog/para/) vault (Projects, Areas,
+Resources, Archive) with an Inbox. The fixture vault in `tests/fixtures/vault/` has the same shape. The
+reference vault looks like this (project names made up):
+
+```text
+Archive/                     finished projects, retired notes
+Areas/                       ongoing responsibilities, one folder each
+  Career/
+  Homelab/
+Attachments/                 images and files (excluded)
+Inbox/                       new, unfiled notes: what the librarian files
+Projects/                    one folder per project, with subfolders such as Design/ or Ops/
+  garden-planner/
+  home-budget/
+Resources/                   reference material by topic
+  Jev research/
+  Vault/                     the conventions doc the librarian reads
+```
+
+### What the code assumes
+
+Most of what the agent knows comes from your vault at runtime: the folder list, the `type` values in use,
+and similar notes. A few things are fixed in code:
+
+| Assumption | If your vault differs |
+|---|---|
+| New notes arrive in `Inbox/` | Create an `Inbox/` folder, or point your capture tool at one |
+| The conventions doc is at `Resources/Vault/Vault conventions.md` | Create it there, even if you don't otherwise use `Resources/` |
+| `Projects/<name>/` and `Areas/<name>/` set the `project` and `area` properties | Outside these folders, notes simply get no `project`/`area` |
+| Notes use a `type` property, plus optionally `status` and `tags` | `survey` lists the values you already use. Notes without `type` get no type hint. |
+
+### Other layouts
+
+A non-PARA vault (Johnny.Decimal, Zettelkasten, a flat folder per topic, a custom system) should work. The
+agent learns folders from the vault, but the project/area checks will not help you, and **results are not
+measured or guaranteed** for layouts other than the reference one. The more consistent your folders and
+`type` values are, the better it files. Before trusting it on your notes:
+
+1. Run `librarian survey > draft.md`. It prints your folder tree with note counts, the `type`, `status` and
+   tag values in use, and anything it could not parse. It writes nothing.
+2. Edit the draft: say what each folder holds, delete values you don't want, and add any rules the folder
+   names don't make obvious. Save it as `Resources/Vault/Vault conventions.md` in the vault. A second,
+   optional doc, `Resources/Vault/note structure.md`, can describe the layout inside your project folders.
+3. Run `librarian eval --sample 30` to see how well it places notes you have already filed.
+
+The `type` and `status` rows of the conventions table are parsed, so keep their format:
+
+```markdown
+| `type` | what kind of note it is | short, lowercase. In use: `design`, `how-to`, `reference` |
+| `status` | where it stands | for new notes prefer `draft`, `active`, `done`, `archived` |
+```
+
+## Safety
+
+- Nothing is written without your approval. `propose`, `eval` and `survey` never write.
+- Only the `type`, `project`, `area`, `status` and `tags` frontmatter lines change, and only when needed.
+  The note body is copied byte for byte. The one addition is an optional `## Related` link list at the
+  end, which undo removes exactly.
+- Before writing, the apply step re-checks that the note is unchanged since the proposal and that the
+  destination is free.
+- `.obsidian/`, `.trash/`, `Attachments/`, the tool's own `.librarian/` folder and your private folders are
+  never read.
+- State lives in `<vault>/.librarian/`, hidden from Obsidian and from the agent: `undo.jsonl`
+  (append-only), `checkpoints.sqlite`, `index.sqlite`.
+- **Start on a copy of your vault.** Run `LIBRARIAN_VAULT_ROOT=/path/to/copy librarian triage` until you
+  trust it.
+
+## Triage
+
+`librarian triage` proposes a home for each Inbox note, shows the move and the frontmatter change, and asks:
+**a**pprove, **r**eject, **e**dit (folder, `type`, tags), **s**kip or **q**uit. Quitting pauses the batch.
+`librarian triage --batch ID` resumes it without asking the model again, and `librarian undo --batch ID`
+restores a whole batch.
+
+## Related notes
+
+`librarian index` embeds every filed note, chunked by heading, with `nomic-embed-text`. Later runs re-embed
+only notes that changed, and `triage`, `propose` and `eval` update the index first. `Inbox/` and excluded
+folders are never indexed.
+
+The index is used two ways:
+
+- **As a filing hint:** the agent sees the 5 most similar filed notes and their folders.
+- **As link proposals:** the top 5 matches, minus notes already linked, are offered as related links. The
+  model may only veto a match, and you trim the list at the approval prompt. Search proposes rather than
+  the model because, on hand review, the model's own picks were precise but found only 41% of good links.
+  Search with a model veto found 96% at 95% precision.
+
+## Hardware and models
+
+All results below are from one reference machine:
+
+| | |
+|---|---|
+| GPU | NVIDIA RTX 4070 Ti, **12 GB VRAM** (~9.7 GB free with a desktop running) |
+| CPU | AMD Ryzen 7 9800X3D, 8 cores / 16 threads |
+| RAM | 60 GB (not a constraint) |
+
+VRAM is what limits the choice of model. `qwen3:8b` (Q4) at a 16k context loads at 7.4 GB and runs fully on
+the GPU at ~80 tokens/s, about 6 s per note. At 32k it spills to the CPU and gets about a third slower.
+`qwen3:14b` (~9.3 GB of weights) does not fit with a usable context. It ran 27% on the CPU at ~24 s per note,
+so it was measured once for comparison and never adopted. Larger models were not tested.
+
+`librarian doctor` reads your GPU memory (NVIDIA through `nvidia-smi`, AMD through sysfs, Apple silicon
+through unified memory) and suggests a model:
+
+| Free VRAM | Suggestion | Tested? |
+|---|---|---|
+| 14 GB or more | `qwen3:14b`, 16k context | partly: the eval ran on a CPU-offloaded 14B |
+| 8–14 GB | `qwen3:8b`, 16k context | **yes**: the reference setup |
+| 6–8 GB | `qwen3:8b`, 8k context | no |
+| under 6 GB, or no GPU | `qwen3:4b`, 8k context | no: expect lower accuracy, and minutes per note on CPU only |
+
+To switch, run `ollama pull <model>`, then set `LIBRARIAN_OLLAMA_MODEL` (and `LIBRARIAN_OLLAMA_NUM_CTX`).
+Afterwards, `ollama ps` should show `100% GPU`.
+
+## Eval
+
+`librarian eval --sample 30 --seed 1` takes notes you have already filed, hides where they live (frontmatter
+stripped, note hidden from the agent's tools), presents each as a new Inbox note, and scores the guess. It
+reads only. A run reports exact-folder, top-level, project/area and `type` accuracy, plus LLM calls, tokens
+and seconds per note.
+
+The first run for a `--seed`/`--sample` pair saves the sample to `.librarian/eval/samples/`, and later runs
+reuse it, so results stay comparable as the vault grows. `--resample` draws a new one. `--no-neighbours` and
+`--no-checks` turn off the similar-notes hint and the fact checks to measure what they add.
+
+Results on the reference vault and machine, 60 notes unless noted (one sample of 60 has about ±5 points of
+noise):
+
+| Setup | Exact folder | `type` | Time/note |
+|---|---|---|---|
+| Baseline: always the most common folder (n=30) | 7% | | |
+| `qwen3:8b`, no hints (n=30) | 70% | 55% | 6 s |
+| `qwen3:14b`, no hints, 27% on CPU (n=30) | 70% | 72% | 24 s |
+| `qwen3:8b` + folder type hints | 72% | 63% | 7 s |
+| `qwen3:8b` + similar-notes hint (**default**) | 78% | 75% | 7 s |
+| `qwen3:8b` + hint + fact checks, two samples | 80% / 80% | 76% / 84% | 6–7 s |
+
+The model reports ~0.95 confidence whether it is right or wrong, so confidence does not gate anything. The
+fact checks rarely trigger (2 flags in 119 notes), but both flags fixed a wrong answer and none broke a right
+one.
+
+## Experimental
+
+### Multi-agent v2
+
+`librarian eval --arch v2 [--critic-model qwen3:14b]` runs the v1 classifier, then a **critic** that can
+send the proposal back once with objections, then a **linker** that vetoes related-link proposals after
+reading an excerpt of each. A plain-code supervisor connects them. On 60 notes it did not beat v1: the 8B
+critic never objected, and a 14B critic fixed 2 folders, broke 4 and was 5× slower. v2 is kept for eval
+only, and `propose`/`triage` use v1.
+
+### ChatGPT backend (parked, do not use)
+
+The code includes an optional `--provider chatgpt` backend that uses a ChatGPT subscription through
+`langchain-openai`'s experimental OAuth model, behind a privacy gate that lists everything it will send and
+logs every tool read. It filed better (87–92% exact folder vs 78%, at about twice the latency). It is
+**parked**: it signs in with the Codex CLI's client ID and calls `chatgpt.com/backend-api`, both of which
+OpenAI's Sign in with ChatGPT terms rule out. A sanctioned route needs your own client ID (currently
+waitlisted) and `api.openai.com/v1/responses`. The tool is local-only until then.
+
+## Development
+
+```bash
+uv run pytest && uv run ruff check
+```
+
+Tests never touch a real vault or network. They run on `tests/fixtures/vault/` (a small PARA vault with a
+`Private/` folder standing in for a private one), or on a temporary copy of it for anything that writes. A
+test fixture hides your `LIBRARIAN_*` settings, and a socket guard fails any test that opens a connection.
+Language models and embeddings are scripted fakes.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
