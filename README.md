@@ -175,9 +175,16 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
 ## Triage
 
 `librarian triage` proposes a home for each Inbox note, shows the move and the frontmatter change, and asks:
-**a**pprove, **r**eject, **e**dit (folder, `type`, tags), **s**kip or **q**uit. Quitting pauses the batch.
+**a**pprove, **r**eject, **e**dit, **s**kip or **q**uit. Quitting pauses the batch.
 `librarian triage --batch ID` resumes it without asking the model again, and `librarian undo --batch ID`
 restores a whole batch.
+
+**Edit** shows the proposal as one line, `folder | type | tags | links | project`, for you to change. An
+empty part keeps the proposal. Tags are comma-separated, and existing tags are always kept. Links are the
+numbers of the suggested links to keep, or `-` for none. Project is a project slug, or `-` to remove the
+`project` property. Under `Projects/` and `Areas/` the folder decides the project, so this part matters
+only elsewhere. For example, `Resources/Vault | todo | | - | -` files a note in `Resources/Vault` as a
+`todo`, with no links and no project.
 
 ## Related notes
 

@@ -87,7 +87,7 @@ def test_edit_typed_with_commas_is_caught_at_the_prompt(vault, monkeypatch):
 def test_edit_shows_the_proposal_as_the_default(vault, monkeypatch):
     use_model(monkeypatch, GOOD)
     r = triage(NOTE, "--batch", "t6", input="e\n\nq\n")  # Enter accepts the default line
-    assert "[Projects/alpha/Design | design | idea | 1,2,3,4]" in r.output  # search proposes links
+    assert "[Projects/alpha/Design | design | idea | 1,2,3,4 | alpha]" in r.output
 
 
 def test_undo_asks_first_and_does_nothing_if_declined(vault, monkeypatch):

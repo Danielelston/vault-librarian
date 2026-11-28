@@ -34,11 +34,13 @@ class Step:
 
 
 EDIT_HELP = (
-    "folder | type | tags | links   (leave a part empty to keep it; tags comma-separated and "
-    "existing tags are always kept; links: numbers to keep, e.g. 1,3, or - for none)"
+    "folder | type | tags | links | project   (leave a part empty to keep it; tags "
+    "comma-separated and existing tags are always kept; links: numbers to keep, e.g. 1,3, or - "
+    "for none; project: a project slug, or - to clear it. Under Projects/ and Areas/ the folder "
+    "decides the project)"
 )
 
-Defaults = tuple[str, str, list[str], list[int]]
+Defaults = tuple[str, str, list[str], list[int], str]
 
 
 def edit_defaults(pending: dict[str, Any]) -> Defaults:
@@ -46,32 +48,39 @@ def edit_defaults(pending: dict[str, Any]) -> Defaults:
     draft = pending.get("draft") or {}
     tags = merge_tags(pending.get("existing_tags", []), draft.get("tags", []))
     links = list(range(1, len(pending.get("links", [])) + 1))
-    return draft.get("dest_folder", ""), draft.get("type", ""), tags, links
+    project = draft.get("project") or ""
+    return draft.get("dest_folder", ""), draft.get("type", ""), tags, links, project
 
 
-def format_edit(folder: str, kind: str, tags: list[str], links: list[int]) -> str:
+def format_edit(
+    folder: str, kind: str, tags: list[str], links: list[int], project: str = ""
+) -> str:
     line = f"{folder} | {kind} | {', '.join(tags)}"
-    return f"{line} | {','.join(map(str, links))}" if links else line
+    if links or project:
+        line += f" | {','.join(map(str, links))}"
+    return f"{line} | {project}" if project else line
 
 
 def parse_edit(
     line: str, defaults: Defaults, links: list[dict[str, Any]] | None = None
 ) -> dict[str, Any] | str:
-    """Parse `folder | type | tags | links` into proposal edits, or return an error to show.
+    """Parse `folder | type | tags | links | project` into proposal edits, or an error to show.
 
     `links` are the suggested links as shown at the prompt (numbered from 1); only those can be
     kept or dropped here.
     """
     links = links or []
     parts = [p.strip() for p in line.split("|")]
-    if len(parts) > 4:
-        return "too many parts: use  folder | type | tags | links"
-    parts += [""] * (4 - len(parts))
-    folder, kind, tags, keep = parts
+    if len(parts) > 5:
+        return "too many parts: use  folder | type | tags | links | project"
+    parts += [""] * (5 - len(parts))
+    folder, kind, tags, keep, project = parts
     if "," in folder:
         return f"folder {folder!r} contains a comma: separate folder, type and tags with |"
     if " " in kind:
         return f"type {kind!r} has a space: separate folder, type and tags with |"
+    if " " in project or "," in project:
+        return f"project {project!r}: give one project slug, or - to clear it"
     if keep in ("", None):
         chosen = defaults[3]
     elif keep == "-":
@@ -84,7 +93,7 @@ def parse_edit(
         bad = [n for n in chosen if not 1 <= n <= len(links)]
         if bad:
             return f"no suggested link numbered {bad[0]}; there are {len(links)}"
-    return {
+    edits: dict[str, Any] = {
         "dest_folder": folder or defaults[0],
         "type": kind or defaults[1],
         "tags": [t.strip() for t in tags.split(",") if t.strip()] if tags else defaults[2],
@@ -93,6 +102,11 @@ def parse_edit(
             for n in dict.fromkeys(chosen)
         ],
     }
+    if project == "-":
+        edits["project"] = None  # the writer then removes the `project` line
+    elif project:
+        edits["project"] = project.lower()
+    return edits
 
 
 def new_batch_id() -> str:

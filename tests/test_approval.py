@@ -116,6 +116,20 @@ def test_edit_is_revalidated_and_shown_again_before_applying(vault):
     assert (vault.root / "Areas/Homelab/already tagged.md").exists()
 
 
+def test_edit_can_clear_a_project_outside_projects(vault):
+    """Moving a project note out of Projects/ keeps its project unless the human clears it."""
+    g = graph_for(vault, FakeModel(decide=[GOOD]))
+    advance(g, "b", NOTE)
+    keep = {"action": "edit", "edits": {"dest_folder": "Resources/Vault", "type": "note"}}
+    assert "project" not in advance(g, "b", NOTE, keep).pending["changes"]  # alpha stays
+    clear = {"action": "edit", "edits": {**keep["edits"], "project": None}}
+    step = advance(g, "b", NOTE, clear)
+    assert step.pending["errors"] == [] and step.pending["changes"]["project"] is None
+    advance(g, "b", NOTE, {"action": "approve"})
+    text = (vault.root / "Resources/Vault/already tagged.md").read_text()
+    assert "project:" not in text and "type: note" in text and "Body text." in text
+
+
 def test_invalid_edit_goes_back_to_the_human_and_cannot_be_approved(vault):
     before = snapshot(vault)
     model = FakeModel(decide=[GOOD])
