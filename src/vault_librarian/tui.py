@@ -53,12 +53,12 @@ from vault_librarian.vault import Vault
 
 State = Literal[
     "new", "proposing", "ready", "needs-human", "working",
-    "applied", "rejected", "skipped", "failed",
+    "applied", "rejected", "skipped", "parked", "kept", "failed",
 ]
-FINISHED = frozenset({"applied", "rejected", "skipped", "failed"})
+FINISHED = frozenset({"applied", "rejected", "skipped", "parked", "kept", "failed"})
 WAITING = frozenset({"ready", "needs-human"})  # paused at `approve`, waiting for the human
 STAGED = {"approve": ("✓", "bold green"), "reject": ("✗", "bold red"), "skip": ("–", "bold"),
-          "park": ("⏸", "bold cyan")}
+          "park": ("⏸", "bold cyan"), "keep": ("=", "bold green")}
 RERUNNABLE = frozenset({"ready", "needs-human", "rejected", "skipped", "failed"})  # not applied
 MARK = {
     "new": ("·", "dim"),
@@ -69,6 +69,8 @@ MARK = {
     "applied": ("✓", "green"),
     "rejected": ("✗", "red"),
     "skipped": ("–", "dim"),
+    "parked": ("⏸", "cyan"),
+    "kept": ("=", "green"),
     "failed": ("!", "red"),
 }
 
@@ -385,6 +387,7 @@ class InboxScreen(Screen):
         Binding("r", "answer('reject')", "Reject"),
         Binding("s", "answer('skip')", "Skip"),
         Binding("p", "answer('park')", "Park"),
+        Binding("k", "answer('keep')", "Keep as is"),
         Binding("ctrl+s", "submit", "Submit marked"),
         Binding("ctrl+r", "rerun", "Rerun"),
     ]
@@ -672,6 +675,10 @@ class InboxScreen(Screen):
         item = self.items[self.current]
         if item.state not in WAITING or (action == "approve" and not can_approve(item.pending)):
             return
+        if action == "keep" and not item.in_place:
+            self.notify("Keep as is is for notes made in place; an Inbox note is filed, skipped "
+                        "or parked.")
+            return
         item.staged = None if item.staged == action else action
         self.app.quit_armed = False
         self._refresh_row(item)
@@ -681,17 +688,20 @@ class InboxScreen(Screen):
 
     def action_submit(self) -> None:
         """Send every marked note's answer, in queue order. Approves are applied now. A park is
-        recorded (the note is not touched) and the note is skipped in this batch."""
+        recorded (the note is not touched) and leaves the batch; keep as is records a note made in
+        place as reviewed where it is, without writing to it. Neither reaches `apply`."""
         from datetime import datetime
 
         from vault_librarian.intake import park
+        from vault_librarian.ledger import Ledger
 
         for item in self.items:
             if item.staged and item.state in WAITING:
                 action, item.staged = item.staged, None
                 if action == "park":
                     park(self.vault, item.path, datetime.now())
-                    action = "skip"
+                elif action == "keep":
+                    Ledger.for_vault(self.vault).record(item.path, "in-place")
                 self._send(item, {"action": action})
         self.app.quit_armed = False
         self._show()

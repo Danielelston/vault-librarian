@@ -454,8 +454,11 @@ def activity(vault: Vault, log: ActivityLog, limit: int = 200) -> list[Event]:
             kind = "failed"
         elif decision == "approve":
             kind = "edited" if r.get("edited") else "approved"
+        elif decision == "park":
+            continue  # the parking log has the parked event, with its snooze
         else:
-            kind = {"reject": "rejected", "skip": "skipped"}.get(decision, str(decision))
+            kind = {"reject": "rejected", "skip": "skipped", "keep": "kept"}.get(
+                decision, str(decision))
         events.append(Event(t, kind, name, "" if kind == "skipped" else r.get("folder") or ""))
     records = UndoLog.for_vault(vault).records()
     by_id = {r["id"]: r for r in records if "id" in r}

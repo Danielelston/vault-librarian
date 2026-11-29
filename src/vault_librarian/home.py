@@ -104,7 +104,7 @@ EVENT_MARK = {
     "arrived": ("+", "cyan"), "proposed": ("…", "dim"), "approved": ("✓", "green"),
     "applied": ("✓", "green"), "edited": ("✎", "yellow"), "rejected": ("✗", "red"),
     "skipped": ("–", "dim"), "failed": ("!", "red"), "undone": ("↶", "magenta"),
-    "parked": ("⏸", "cyan"), "unparked": ("▶", "cyan"),
+    "parked": ("⏸", "cyan"), "unparked": ("▶", "cyan"), "kept": ("=", "green"),
 }
 
 

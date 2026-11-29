@@ -309,8 +309,10 @@ def test_park_from_the_inbox_and_unpark_from_home(vault):
         await pilot.press("p")
         assert app.inbox.items[0].staged == "park"
         await pilot.press("ctrl+s")
-        await until(pilot, lambda: app.inbox.items[0].state == "skipped")
+        await until(pilot, lambda: app.inbox.items[0].state == "parked")  # not "skipped"
         assert first in intake.parked(vault, datetime.now())
+        decided = [r for r in app.ctx.log.records("decisions.jsonl") if r["event"] == "decided"]
+        assert decided and decided[-1]["decision"] == "park" and decided[-1]["outcome"] == "parked"
         await pilot.press("0")
         await until(pilot, lambda: "1 parked" in text(app, "#parked-line"))
         assert "2 waiting" in text(app, "#inbox-line")  # parked notes are not waiting
@@ -339,6 +341,42 @@ def test_a_note_made_in_place_shows_on_home_and_joins_the_inbox(vault):
         assert item.in_place and "in Projects/alpha/Design" in app.inbox._row(item).plain
 
     drive(app, look, size=(150, 66))
+
+
+def test_keep_a_note_made_in_place_as_it_is(vault):
+    from vault_librarian import intake
+    from vault_librarian.ledger import Ledger
+
+    Ledger.for_vault(vault).scan()
+    made = "Projects/alpha/Design/Alpha retro.md"
+    (vault.root / made).write_text("# Alpha retro\nWhat went well.\n")
+    before = snapshot(vault)
+    app = home_app(vault, fake(GOOD, GOOD, GOOD, GOOD))
+
+    async def keep(pilot):
+        await loaded(pilot, app)
+        await pilot.press("1")
+        await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        page = app.inbox
+        inbox_note = next(i for i, it in enumerate(page.items) if not it.in_place)
+        n = next(i for i, it in enumerate(page.items) if it.path == made)
+        page.query_one("#queue").index = inbox_note
+        await until(pilot, lambda: page.items[inbox_note].state in ("ready", "needs-human"))
+        await pilot.press("k")  # an Inbox note can't be kept where it is
+        assert page.items[inbox_note].staged is None
+        page.query_one("#queue").index = n
+        await until(pilot, lambda: page.items[n].state in ("ready", "needs-human"))
+        await pilot.press("k")
+        assert page.items[n].staged == "keep"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: page.items[n].state == "kept")
+
+    drive(app, keep, size=(150, 66))
+    assert snapshot(vault) == before  # nothing written to the note
+    assert Ledger.for_vault(vault).how(made) == "in-place"
+    assert made not in intake.in_place(vault, "strict")  # reviewed: it leaves the queue
+    decided = [r for r in app.ctx.log.records("decisions.jsonl") if r.get("path") == made]
+    assert decided[-1]["decision"] == "keep" and decided[-1]["outcome"] == "kept"
 
 
 def test_charts_refit_their_height_after_a_resize(vault):
