@@ -9,13 +9,16 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from vault_librarian.vault import Vault
+
+if TYPE_CHECKING:
+    from vault_librarian.activity import ActivityLog
 from vault_librarian.writer import STATE_DIR, merge_tags
 
 CHECKPOINTS = "checkpoints.sqlite"
@@ -213,13 +216,31 @@ def forget(graph, batch: str, note_path: str) -> None:
     graph.checkpointer.delete_thread(_config(batch, note_path)["configurable"]["thread_id"])
 
 
-def advance(graph, batch: str, note_path: str, answer: dict[str, Any] | None = None) -> Step:
-    """Start a note, or resume it with the human's answer. Returns where it stopped."""
+def advance(
+    graph,
+    batch: str,
+    note_path: str,
+    answer: dict[str, Any] | None = None,
+    log: "ActivityLog | None" = None,
+) -> Step:
+    """Start a note, or resume it with the human's answer. Returns where it stopped.
+
+    With a `log`, a fresh proposal and a finished decision are recorded, once each: a call that
+    only reads back a paused or finished note logs nothing."""
     cfg = _config(batch, note_path)
+    started = time.monotonic()
+    proposed = False
     if answer is not None:
         graph.invoke(Command(resume=answer), cfg)
     elif not graph.get_state(cfg).values:
         graph.invoke({"note_path": note_path, "batch": batch}, cfg)
+        proposed = True
     snap = graph.get_state(cfg)
     pending = snap.interrupts[0].value if snap.interrupts else None
-    return Step(dict(snap.values), pending)
+    step = Step(dict(snap.values), pending)
+    if log is not None:
+        if proposed and pending is not None:
+            log.proposed(batch, note_path, pending, time.monotonic() - started)
+        elif answer is not None and pending is None:
+            log.decided(batch, note_path, step.values, outcome(step.values)[0])
+    return step

@@ -35,6 +35,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
+from vault_librarian.activity import ActivityLog
 from vault_librarian.runner import AHEAD, NOW, Runner, Setup
 from vault_librarian.schemas import VaultFacts, check_dest
 from vault_librarian.triage import (
@@ -309,8 +310,16 @@ class TriageApp(App[Result]):
         Binding("q", "quit_batch", "Quit (pause)"),
     ]
 
-    def __init__(self, vault: Vault, targets: list[str], batch: str, setup: Setup) -> None:
+    def __init__(
+        self,
+        vault: Vault,
+        targets: list[str],
+        batch: str,
+        setup: Setup,
+        log: ActivityLog | None = None,
+    ) -> None:
         super().__init__()
+        self.log_activity = log  # written on the runner thread only (inside advance)
         self.vault = vault
         self.batch = batch
         self.items = [Item(path) for path in targets]
@@ -359,7 +368,11 @@ class TriageApp(App[Result]):
     def _start(self, i: int, priority: int) -> None:
         item = self.items[i]
         item.state, item.answered = "proposing", False
-        self._submit(item, priority, lambda g: advance(g, self.batch, item.path))
+        self._submit(item, priority, lambda g: self._advance(g, item))
+
+    def _advance(self, graph, item: Item, answer: dict[str, Any] | None = None) -> Step:
+        """Runs on the runner thread; the activity log is only ever written from there."""
+        return advance(graph, self.batch, item.path, answer, log=self.log_activity)
 
     def _submit(self, item: Item, priority: int, fn) -> None:
         item.future = self.runner.submit(priority, fn)
@@ -541,7 +554,7 @@ class TriageApp(App[Result]):
 
         def rerun(graph):
             forget(graph, self.batch, item.path)
-            return advance(graph, self.batch, item.path)
+            return self._advance(graph, item)
 
         self._submit(item, NOW, rerun)
         self._show()
@@ -563,7 +576,7 @@ class TriageApp(App[Result]):
 
     def _send(self, item: Item, answer: dict[str, Any]) -> None:
         item.state, item.answered = "working", True
-        self._submit(item, NOW, lambda g: advance(g, self.batch, item.path, answer))
+        self._submit(item, NOW, lambda g: self._advance(g, item, answer))
         self._show()
 
     async def action_quit(self) -> None:  # ctrl+q: pause the same way, never cut a step short

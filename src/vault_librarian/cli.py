@@ -280,25 +280,26 @@ def triage(
         typer.echo("Nothing to triage: the Inbox is empty.")
         return
     batch = batch or new_batch_id()
+    log = _activity(s, vault)
     typer.echo(f"vault: {vault.root}\nbatch: {batch}  ({len(targets)} note(s))")
     counts = {"applied": 0, "rejected": 0, "skipped": 0, "failed": 0}
     with ExitStack() as stack:
         saver = stack.enter_context(open_checkpointer(vault))
         index = _open_index(s, vault, stack)
-        log = _gate(s, vault, targets, neighbours=index is not None, yes=yes)
+        send_log = _gate(s, vault, targets, neighbours=index is not None, yes=yes)
         graph = build_graph(
             _model(s),
             vault,
             approval=True,
             checkpointer=saver,
             index=index,
-            on_read=log and log.read,
+            on_read=send_log and send_log.read,
         )
         for path in targets:
             if status(graph, batch, path) == "done":
                 typer.echo(f"\n{path}: already handled in this batch")
                 continue
-            step = advance(graph, batch, path)
+            step = advance(graph, batch, path, log=log)
             while step.pending is not None:
                 _show_pending(step.pending)
                 answer = _ask(step.pending)
@@ -306,7 +307,7 @@ def triage(
                     typer.echo(f"\nPaused. Resume with: librarian triage --batch {batch}")
                     _summary(counts, batch)
                     return
-                step = advance(graph, batch, path, answer)
+                step = advance(graph, batch, path, answer, log=log)
             kind, line = outcome(step.values)
             counts[kind] += 1
             if kind in ("applied", "failed"):
@@ -343,6 +344,7 @@ def tui(
         typer.echo("Nothing to triage: the Inbox is empty.")
         return
     batch = batch or new_batch_id()
+    log = _activity(s, vault)
 
     def setup(stack: ExitStack):  # runs on the TUI's graph thread, which then owns all of it
         saver = stack.enter_context(open_checkpointer(vault))
@@ -350,7 +352,7 @@ def tui(
         index = _open_index(s, vault, stack, echo=say)
         return build_graph(make_model(s), vault, approval=True, checkpointer=saver, index=index)
 
-    app = TriageApp(vault, targets, batch, setup)
+    app = TriageApp(vault, targets, batch, setup, log=log)
     try:
         result = app.run()
     finally:
@@ -365,6 +367,15 @@ def tui(
     _summary(counts, batch)
     if app.return_code:
         raise typer.Exit(code=app.return_code)
+
+
+def _activity(s: Settings, vault: Vault):
+    """The activity log for this run, after noting what is in the Inbox now (for the charts)."""
+    from vault_librarian.activity import ActivityLog
+
+    log = ActivityLog.for_vault(vault, model=s.chat_model)
+    log.track_inbox(vault, [n.path for n in vault.inbox()])
+    return log
 
 
 def _summary(counts: dict[str, int], batch: str) -> None:
