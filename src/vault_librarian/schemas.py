@@ -176,7 +176,7 @@ def validate_draft(
         errors.append(f"tags must be lowercase kebab-case: {bad_tags}")
 
     dest = draft.dest_folder.strip().strip("/")
-    errors.extend(_check_dest(dest, vault))
+    errors.extend(check_dest(dest, vault))
 
     parts = dest.split("/")
     if parts[0] == "Projects" and len(parts) > 1:
@@ -203,7 +203,7 @@ def validate_draft(
     return errors
 
 
-def _check_dest(dest: str, vault: Vault) -> list[str]:
+def check_dest(dest: str, vault: Vault) -> list[str]:
     if not dest or dest in {"Inbox", "."}:
         return ["dest_folder must be a real destination, not the Inbox"]
     if dest in CONTAINER_FOLDERS:

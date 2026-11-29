@@ -168,7 +168,7 @@ def propose(
     typer.echo(f"{len(targets)} note(s) processed. Dry run: no files were changed.")
 
 
-def _open_index(s: Settings, vault: Vault, stack: ExitStack):
+def _open_index(s: Settings, vault: Vault, stack: ExitStack, echo=typer.echo):
     """The related-notes index, brought up to date; None (with a warning) if it is unavailable."""
     from vault_librarian.config import make_embedder
     from vault_librarian.index import Index
@@ -177,11 +177,11 @@ def _open_index(s: Settings, vault: Vault, stack: ExitStack):
         idx = stack.enter_context(Index(vault, make_embedder(s), s.ollama_embed_model))
         counts = idx.update()
     except Exception as exc:  # embeddings are an aid; filing still works without them
-        typer.echo(f"related notes off (index unavailable: {type(exc).__name__}: {exc})")
+        echo(f"related notes off (index unavailable: {type(exc).__name__}: {exc})")
         return None
     changed = {k: v for k, v in counts.items() if v and k not in ("unchanged", "chunks")}
     if changed:
-        typer.echo("index updated: " + ", ".join(f"{k} {v}" for k, v in changed.items()))
+        echo("index updated: " + ", ".join(f"{k} {v}" for k, v in changed.items()))
     return idx
 
 
@@ -215,34 +215,18 @@ def index_cmd(
 
 
 def _show_pending(pending: dict) -> None:
-    path = pending["note_path"]
-    typer.echo(f"\n{path}")
-    for reason in pending["reasons"]:
-        if reason not in pending["errors"]:  # give_up repeats the errors as reasons
-            typer.echo(f"  ! {reason}")
-    for error in pending["errors"]:
-        typer.echo(f"  x {error}")
-    draft = pending["draft"]
-    if draft and not pending["errors"]:
-        name = path.rsplit("/", 1)[-1]
-        typer.echo(f"  move  -> {draft['dest_folder'].strip('/')}/{name}")
-        for key, new in pending["changes"].items():
-            old = pending["current"].get(key)
-            typer.echo(f"  {key}: {_shown(old)} -> {'(removed)' if new is None else _shown(new)}")
-        for n, link in enumerate(pending.get("links", []), 1):
-            typer.echo(f"  link {n} + [[{link['link']}]]  {link['reason']}".rstrip())
-        typer.echo(f"  confidence {draft['confidence']:.2f}: {draft['rationale']}")
+    from vault_librarian.triage import pending_lines
 
-
-def _shown(value) -> str:
-    if value is None:
-        return "(none)"
-    return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+    typer.echo(f"\n{pending['note_path']}")
+    for line in pending_lines(pending):
+        typer.echo(f"  {line}")
 
 
 def _ask(pending: dict) -> dict | None:
     """The human's answer for one paused note, or None to quit (the note stays paused)."""
-    ok = pending["draft"] is not None and not pending["errors"]
+    from vault_librarian.triage import can_approve
+
+    ok = can_approve(pending)
     options = ("[a]pprove " if ok else "") + "[r]eject [e]dit [s]kip [q]uit"
     while True:
         choice = typer.prompt(options, default="e" if not ok else "a").strip().lower()[:1]
@@ -281,7 +265,13 @@ def triage(
 ) -> None:
     """File notes with your approval: propose, show the change, apply only what you approve."""
     from vault_librarian.graph import build_graph
-    from vault_librarian.triage import advance, new_batch_id, open_checkpointer, status
+    from vault_librarian.triage import (
+        advance,
+        new_batch_id,
+        open_checkpointer,
+        outcome,
+        status,
+    )
 
     s = _settings(provider)
     vault = _vault(s)
@@ -317,19 +307,64 @@ def triage(
                     _summary(counts, batch)
                     return
                 step = advance(graph, batch, path, answer)
-            values = step.values
-            if values.get("error"):
-                typer.echo(f"  ! could not read: {values['error']}")
-                counts["failed"] += 1
-            elif values.get("applied"):
-                typer.echo(f"  applied -> {values['applied']['dst']}")
-                counts["applied"] += 1
-            elif values.get("apply_error"):
-                typer.echo(f"  ! not applied: {values['apply_error']}")
-                counts["failed"] += 1
-            else:
-                counts["rejected" if values.get("decision") == "reject" else "skipped"] += 1
+            kind, line = outcome(step.values)
+            counts[kind] += 1
+            if kind in ("applied", "failed"):
+                typer.echo(f"  {'! ' if kind == 'failed' else ''}{line}")
     _summary(counts, batch)
+
+
+@app.command()
+def tui(
+    paths: Annotated[
+        list[str] | None,
+        typer.Argument(help="Vault-relative note paths. Default: the Inbox."),
+    ] = None,
+    batch: Annotated[
+        str | None, typer.Option(help="Resume this batch (paused notes continue where they were).")
+    ] = None,
+) -> None:
+    """Triage in a terminal UI: see the note, edit with real choices, the next note proposed ahead.
+
+    Same approval and undo as `triage`. Keys: a approve, e edit, r reject, s skip, q quit (pause).
+    """
+    from vault_librarian.config import make_model
+    from vault_librarian.graph import build_graph
+    from vault_librarian.triage import new_batch_id, open_checkpointer
+    from vault_librarian.tui import TriageApp
+
+    s = Settings()
+    if s.cloud:
+        typer.echo("tui runs local models only; use `librarian triage` for a cloud run.", err=True)
+        raise typer.Exit(code=1)
+    vault = _vault(s)
+    targets = list(paths or [n.path for n in vault.inbox()])
+    if not targets:
+        typer.echo("Nothing to triage: the Inbox is empty.")
+        return
+    batch = batch or new_batch_id()
+
+    def setup(stack: ExitStack):  # runs on the TUI's graph thread, which then owns all of it
+        saver = stack.enter_context(open_checkpointer(vault))
+        say = lambda m: app.call_from_thread(app.notify, m)  # noqa: E731
+        index = _open_index(s, vault, stack, echo=say)
+        return build_graph(make_model(s), vault, approval=True, checkpointer=saver, index=index)
+
+    app = TriageApp(vault, targets, batch, setup)
+    try:
+        result = app.run()
+    finally:
+        app.runner.stop()  # however the app ended, let a step in progress (an apply) finish
+    if result is None:  # interrupted before the app could report
+        typer.echo(f"Resume with: librarian tui --batch {batch}")
+        raise typer.Exit(code=1)
+    counts = {k: result.counts.get(k, 0) for k in ("applied", "rejected", "skipped", "failed")}
+    if result.unfinished:
+        typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: "
+                   f"librarian tui --batch {batch}")
+    _summary(counts, batch)
+    if app.return_code:
+        raise typer.Exit(code=app.return_code)
 
 
 def _summary(counts: dict[str, int], batch: str) -> None:
