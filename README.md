@@ -1,11 +1,29 @@
 # vault-librarian
 
-A [LangGraph](https://langchain-ai.github.io/langgraph/) agent that files and links notes in an Obsidian
-vault. For each loose note in your `Inbox/` it proposes a folder, frontmatter properties, tags and related
-links. You approve, edit or reject each proposal, and every change it applies is logged and can be undone.
+A local-first [LangGraph](https://langchain-ai.github.io/langgraph/) agent that files and links notes in an
+Obsidian vault. For each new note it proposes a folder, frontmatter properties, tags and related links. You
+approve, edit or reject each proposal in a terminal UI, and every change it applies is logged and can be
+undone.
 
-It runs locally on [Ollama](https://ollama.com). It needs no API keys, has no metered spend, and your notes
-never leave the machine.
+It runs on [Ollama](https://ollama.com). It needs no API keys, has no metered spend, and your notes never
+leave the machine.
+
+## What it does
+
+- **Files new notes.** Notes in `Inbox/`, and notes written straight into a folder, get a proposed home
+  and frontmatter (`type`, `status`, `tags`, `project`/`area`), checked against facts from your vault.
+- **Links related notes.** A local embedding index finds similar notes and offers them as a `## Related`
+  list. You keep the ones you want.
+- **Follows your rules.** It reads your vault's own conventions doc at runtime, and `survey` drafts one
+  from your folders, types and tags.
+- **Asks first, and undoes anything.** Nothing is written until you approve. Every change goes to an undo
+  log first, and the History page undoes a change, a batch or any set you choose.
+- **Shows how it is doing.** A home screen shows what needs attention, how often you accept its
+  proposals, where you corrected it, eval accuracy per model and whether each model fits your GPU.
+- **Keeps private things private.** Private folders are never read, indexed or shown even to the local
+  model.
+- **Measures itself.** `eval` scores it on notes you have already filed, so you can compare models and
+  settings on your own vault.
 
 ## Why local
 
@@ -20,8 +38,9 @@ The librarian keeps all of it on your machine:
   network calls beyond your Ollama server (`localhost` unless you point `LIBRARIAN_OLLAMA_URL` elsewhere).
 - Folders listed in `LIBRARIAN_PRIVATE_FOLDERS` are never read, indexed or shown to even the local model.
   Use this for anything that shouldn't be touched at all, such as a folder shared with other people.
-- The one cloud backend in the code is parked and off by default (see [Experimental](#experimental)). It
-  sits behind a privacy gate that lists everything before sending and always keeps private folders out.
+- The two cloud backends in the code are off by default and not used by the terminal UI (see
+  [Experimental](#experimental)). Both sit behind a privacy gate that lists everything before sending and
+  always keeps private folders out.
 
 If your notes are sensitive, keep `LIBRARIAN_PROVIDER` at its default (`ollama`) and check with
 `librarian config`.
@@ -40,8 +59,8 @@ uses a sign-in route OpenAI's terms do not allow, so it is parked. Read
 3. **Propose.** It drafts a destination and properties. Code checks the draft against facts from the vault:
    the folder exists, the `type` is allowed, the project matches the folder. A failed check is sent back to
    the model once. If it still fails, the note is marked as needing a human.
-4. **Ask you.** `librarian triage` shows the move and the frontmatter diff. Nothing is written until you
-   approve.
+4. **Ask you.** The terminal UI (or `librarian triage` at a prompt) shows the move and the frontmatter
+   diff. Nothing is written until you approve.
 5. **Apply and log.** One write step moves the note, edits only the frontmatter keys it changes, and can
    append a `## Related` link list. Each change goes to an undo log first.
 
@@ -72,6 +91,7 @@ All commands:
 
 | Command | Writes? | What it does |
 |---|---|---|
+| `version` | no | Print the version |
 | `config` | no | Show effective settings |
 | `doctor` | no | Check vault, conventions doc, private folders, hardware, Ollama models |
 | `survey` | no | Print a draft conventions doc built from your folders, types and tags |
@@ -80,10 +100,11 @@ All commands:
 | *(no command)* | **yes, with approval** | The terminal UI: a home screen with what needs attention, and its pages |
 | `inbox [PATHS]` | **yes, with approval** | The terminal UI on its Inbox page. `--batch ID` resumes a batch (`tui` is the old name) |
 | `triage [PATHS]` | **yes, with approval** | Propose, ask, apply at a line prompt. `--batch ID` resumes a paused batch |
-| `undo` | yes | Reverse the last change (`--last N`, `--batch ID`) |
-| `history` | no | Applied and undone changes |
+| `undo` | yes | Reverse the last change (`--last N`, `--batch ID`). The UI's History page does the same |
+| `history` | no | Applied and undone changes (the UI's History page shows them by batch) |
 | `index` | state only | Build or update the related-notes embedding index |
 | `eval` | no | Score the agent on notes you have already filed |
+| `login-chatgpt` | no | Sign in for the parked ChatGPT backend. Do not use; see [Experimental](#experimental) |
 
 ## Configuration
 
@@ -175,34 +196,22 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
 - `.obsidian/`, `.trash/`, `Attachments/`, the tool's own `.librarian/` folder and your private folders are
   never read.
 - State lives in `<vault>/.librarian/`, hidden from Obsidian and from the agent: `undo.jsonl`
-  (append-only), `checkpoints.sqlite`, `index.sqlite`, the activity logs (`decisions.jsonl`,
-  `inbox.jsonl`) and `eval/` results.
+  (append-only), `checkpoints.sqlite`, `index.sqlite`, `ledger.sqlite` (notes it filed or checked), the
+  activity logs (`decisions.jsonl`, `inbox.jsonl`) and `eval/` results.
 - **Start on a copy of your vault.** Run `LIBRARIAN_VAULT_ROOT=/path/to/copy librarian triage` until you
   trust it.
 
-## Triage
+## Using it
 
-`librarian triage` proposes a home for each Inbox note, shows the move and the frontmatter change, and asks:
-**a**pprove, **r**eject, **e**dit, **s**kip or **q**uit. Quitting pauses the batch.
-`librarian triage --batch ID` resumes it without asking the model again, and `librarian undo --batch ID`
-restores a whole batch.
-
-**Edit** shows the proposal as one line, `folder | type | tags | links | project`, for you to change. An
-empty part keeps the proposal. Tags are comma-separated, and existing tags are always kept. Links are the
-numbers of the suggested links to keep, or `-` for none. Project is a project slug, or `-` to remove the
-`project` property. Under `Projects/` and `Areas/` the folder decides the project, so this part matters
-only elsewhere. For example, `Resources/Vault | todo | | - | -` files a note in `Resources/Vault` as a
-`todo`, with no links and no project.
-
-### Terminal UI
+### Home screen
 
 `librarian` (or `vlib`) with no command opens the terminal UI on a **home screen**. It shows what
-needs attention and never calls the model, so it opens at once:
+needs attention and never calls the model, so it opens at once (about 0.6 s on the reference vault):
 
 - **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
   resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
-  `3` Index (stale notes, folders not yet indexed), `4` Audit (planned), `p` Parked. `0` (or `h`, `esc`) returns home.
-  The History page (`2`) lists every change and undoes any of them (see below).
+  `3` Index (stale notes, folders not yet indexed), `4` Audit (planned), `p` Parked. `0` (or `h`, `esc`)
+  returns home. The Index and Audit pages are placeholders for now.
 - **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
   proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
 - **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
@@ -225,8 +234,11 @@ needs attention and never calls the model, so it opens at once:
 While home is shown, the Inbox page opens its index and checkpoints in the background, so `1` is quick.
 Nothing is proposed until you open it.
 
-The Inbox page (`1`, or `librarian inbox` to go straight there) is the same triage in a terminal UI. Inbox notes are listed on the left, each marked with
-its state. The note on screen shows the proposed change above the note's own text.
+### Inbox page
+
+The Inbox page (`1`, or `librarian inbox` to go straight there) is where notes are filed. Notes are listed
+on the left, each marked with its state. The note on screen shows the proposed change above the note's own
+text.
 
 - **Answers are marked first, then submitted.** `a` approve, `r` reject and `s` skip mark the note and
   move to the next one. Nothing is sent until you press **`ctrl+s`**, which submits every marked note.
@@ -235,7 +247,6 @@ its state. The note on screen shows the proposed change above the note's own tex
   `–`), and the bottom of the list counts what is marked, what is done and what is still open.
 - **Rerun** (`ctrl+r`) forgets the note's proposal in this batch and asks the model again, re-reading
   the note (useful after you change it). It works on any note not yet applied.
-
 - **Edit** (`e`) opens a form instead of the one-line edit. It is sent straight away, because an edit
   writes nothing: the agent re-checks it and shows the new proposal, which you then mark. The folder field
   completes as you type, and a list under it shows the folders at the level you have typed (`↓` to pick
@@ -249,6 +260,8 @@ its state. The note on screen shows the proposed change above the note's own tex
 
 It runs local models only. The Inbox page never writes: it sends your answers to the same approval graph
 as `triage`, so the safety rules above hold unchanged.
+
+### History page
 
 The History page (`2`) lists every applied change from the undo log, grouped by batch, newest first.
 Undone changes stay listed, struck through. The panel on the right shows the highlighted change: where
@@ -283,6 +296,21 @@ as a baseline, so only notes made from then on count.
 **Parked** card (`p`) lists them; `enter` unparks one. A note that fits no project or area at all belongs
 in a catch-all folder your conventions doc names (for example `Resources/Misc`); the agent can propose
 it like any folder.
+
+### Triage at a prompt
+
+`librarian triage` does the same filing at a line prompt, for scripts or when you don't want the UI. It
+proposes a home for each Inbox note, shows the move and the frontmatter change, and asks: **a**pprove,
+**r**eject, **e**dit, **s**kip or **q**uit. Quitting pauses the batch. `librarian triage --batch ID`
+resumes it without asking the model again (the Inbox page resumes the same batches), and
+`librarian undo --batch ID` restores a whole batch.
+
+**Edit** shows the proposal as one line, `folder | type | tags | links | project`, for you to change. An
+empty part keeps the proposal. Tags are comma-separated, and existing tags are always kept. Links are the
+numbers of the suggested links to keep, or `-` for none. Project is a project slug, or `-` to remove the
+`project` property. Under `Projects/` and `Areas/` the folder decides the project, so this part matters
+only elsewhere. For example, `Resources/Vault | todo | | - | -` files a note in `Resources/Vault` as a
+`todo`, with no links and no project.
 
 ## Related notes
 
@@ -373,6 +401,13 @@ logs every tool read. It filed better (87–92% exact folder vs 78%, at about tw
 OpenAI's Sign in with ChatGPT terms rule out. A sanctioned route needs your own client ID (currently
 waitlisted) and `api.openai.com/v1/responses`. The tool is local-only until then.
 
+### Anthropic API backend (set aside)
+
+`LIBRARIAN_PROVIDER=anthropic` uses Claude through the Anthropic API (`ANTHROPIC_API_KEY`, model set by
+`LIBRARIAN_ANTHROPIC_MODEL`). It is a sanctioned route, but it is billed per token and sends notes off the
+machine, so it is set aside: it goes through the same privacy gate, `doctor` checks the key only when it is
+selected, and the terminal UI refuses to run with it.
+
 ## Development
 
 ```bash
@@ -383,6 +418,12 @@ Tests never touch a real vault or network. They run on `tests/fixtures/vault/` (
 `Private/` folder standing in for a private one), or on a temporary copy of it for anything that writes. A
 test fixture hides your `LIBRARIAN_*` settings, and a socket guard fails any test that opens a connection.
 Language models and embeddings are scripted fakes.
+
+GitHub Actions runs the same tests and `ruff`, plus a [TruffleHog](https://github.com/trufflesecurity/trufflehog)
+secret scan, on every pull request and push to `main`.
+
+Coding agents: the project's rules for agents (never write to a real vault, the single write path, no
+personal details in the repo) are in [`AGENTS.md`](AGENTS.md). `CLAUDE.md` imports it.
 
 ## License
 
