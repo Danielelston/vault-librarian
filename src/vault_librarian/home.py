@@ -397,6 +397,8 @@ class HomeScreen(Screen):
     @work(thread=True, exclusive=True, group="load")
     def load(self) -> None:
         ctx, now = self.ctx, self.ctx.now()
+        # Note arrivals first, so the timeline shows them at once.
+        ctx.log.track_inbox(ctx.vault, [n.path for n in ctx.vault.inbox()])
         data = {
             "inbox": stats.inbox_stats(ctx.vault, ctx.log, now),
             "history": stats.history_stats(ctx.vault, now),
