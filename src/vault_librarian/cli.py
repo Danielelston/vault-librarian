@@ -315,58 +315,110 @@ def triage(
     _summary(counts, batch)
 
 
-@app.command()
-def tui(
-    paths: Annotated[
-        list[str] | None,
-        typer.Argument(help="Vault-relative note paths. Default: the Inbox."),
-    ] = None,
-    batch: Annotated[
-        str | None, typer.Option(help="Resume this batch (paused notes continue where they were).")
-    ] = None,
-) -> None:
-    """Triage in a terminal UI: see the note, edit with real choices, the next note proposed ahead.
+@app.callback(invoke_without_command=True)
+def main(ctx: typer.Context) -> None:
+    """File and link notes in an Obsidian vault, with human approval. No command: open the TUI."""
+    if ctx.invoked_subcommand is None:
+        _run_tui("home")
 
-    Same approval and undo as `triage`. Keys: a approve, e edit, r reject, s skip, q quit (pause).
+
+Paths = Annotated[
+    list[str] | None, typer.Argument(help="Vault-relative note paths. Default: the Inbox.")
+]
+BatchOpt = Annotated[
+    str | None,
+    typer.Option(help="Resume this batch. Default: the newest paused batch, else a new one."),
+]
+
+
+@app.command()
+def inbox(paths: Paths = None, batch: BatchOpt = None) -> None:
+    """Open the TUI on its Inbox page: triage with a note preview, an edit form and propose-ahead.
+
+    Same approval and undo as `triage`. Keys: a/r/s mark, ctrl+s submit, e edit, ctrl+r rerun,
+    h home, q quit (pauses the batch).
     """
-    from vault_librarian.config import make_model
-    from vault_librarian.graph import build_graph
-    from vault_librarian.triage import new_batch_id, open_checkpointer
-    from vault_librarian.tui import TriageApp
+    _run_tui("inbox", batch=batch, targets=list(paths) if paths else None)
+
+
+@app.command(hidden=True)
+def tui(paths: Paths = None, batch: BatchOpt = None) -> None:
+    """Old name of `inbox`."""
+    _run_tui("inbox", batch=batch, targets=list(paths) if paths else None)
+
+
+def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = None) -> None:
+    from vault_librarian.home import Context, FirstRunApp, LibrarianApp
 
     s = Settings()
     if s.cloud:
-        typer.echo("tui runs local models only; use `librarian triage` for a cloud run.", err=True)
+        typer.echo("The TUI runs local models only; use `vlib triage` for a cloud run.", err=True)
         raise typer.Exit(code=1)
-    vault = _vault(s)
-    targets = list(paths or [n.path for n in vault.inbox()])
-    if not targets:
-        typer.echo("Nothing to triage: the Inbox is empty.")
+    if s.vault_root is None:
+        FirstRunApp(lambda: run_checks(Settings())).run()
         return
-    batch = batch or new_batch_id()
-    log = _activity(s, vault)
+    vault = _vault(s)
+    app_ref: list[LibrarianApp] = []
 
-    def setup(stack: ExitStack):  # runs on the TUI's graph thread, which then owns all of it
-        saver = stack.enter_context(open_checkpointer(vault))
-        say = lambda m: app.call_from_thread(app.notify, m)  # noqa: E731
-        index = _open_index(s, vault, stack, echo=say)
-        return build_graph(make_model(s), vault, approval=True, checkpointer=saver, index=index)
+    def setup():  # a fresh Inbox session's graph setup, run on that session's graph thread
+        from vault_librarian.config import make_model
+        from vault_librarian.graph import build_graph
+        from vault_librarian.triage import open_checkpointer
 
-    app = TriageApp(vault, targets, batch, setup, log=log)
+        def run(stack: ExitStack):
+            saver = stack.enter_context(open_checkpointer(vault))
+            app = app_ref[0]
+            say = lambda m: app.call_from_thread(app.notify, m)  # noqa: E731
+            index = _open_index(s, vault, stack, echo=say)
+            return build_graph(make_model(s), vault, approval=True, checkpointer=saver, index=index)
+
+        return run
+
+    from vault_librarian.activity import ActivityLog
+
+    ctx = Context(
+        vault=vault,
+        setup=setup,
+        log=ActivityLog.for_vault(vault, model=s.chat_model),
+        eval_dirs=[eval_dir(vault)],
+        checks=lambda: run_checks(Settings()),
+        models=_model_status(s, vault),
+    )
+    app = LibrarianApp(ctx, start=start, batch=batch, targets=targets)
+    app_ref.append(app)
     try:
         result = app.run()
     finally:
-        app.runner.stop()  # however the app ended, let a step in progress (an apply) finish
-    if result is None:  # interrupted before the app could report
-        typer.echo(f"Resume with: librarian tui --batch {batch}")
-        raise typer.Exit(code=1)
+        app.stop_all()  # however the app ended, let a step in progress (an apply) finish
+    if result is None:
+        return
     counts = {k: result.counts.get(k, 0) for k in ("applied", "rejected", "skipped", "failed")}
     if result.unfinished:
-        typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: "
-                   f"librarian tui --batch {batch}")
-    _summary(counts, batch)
-    if app.return_code:
-        raise typer.Exit(code=app.return_code)
+        typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
+                   f"{result.batch} (or open vlib and press 1)")
+    _summary(counts, result.batch)
+
+
+def _model_status(s: Settings, vault: Vault):
+    """For home's model panel: Ollama's loaded and installed models. The GPU is detected once."""
+    from functools import cache
+
+    from vault_librarian.hardware import detect_gpus
+    from vault_librarian.models import model_status
+    from vault_librarian.stats import best_eval
+
+    gpus = cache(detect_gpus)
+    return lambda: model_status(
+        s.ollama_url, s.chat_model, s.ollama_num_ctx, gpus(), best_eval([eval_dir(vault)])
+    )
+
+
+def eval_dir(vault: Vault) -> Path:
+    """Where `eval` saves results and frozen samples, and where home reads them: in the vault's
+    state folder, so they do not depend on where the command is run."""
+    from vault_librarian.writer import STATE_DIR
+
+    return vault.root / STATE_DIR / "eval"
 
 
 def _activity(s: Settings, vault: Vault):
@@ -450,9 +502,10 @@ def eval_cmd(
         str | None, typer.Option(help="Chat model of the provider, e.g. qwen3:14b.")
     ] = None,
     num_ctx: Annotated[int | None, typer.Option(help="Context window override.")] = None,
-    out: Annotated[Path, typer.Option(help="Where to save the JSON result.")] = Path(
-        ".librarian/eval"
-    ),
+    out: Annotated[
+        Path | None,
+        typer.Option(help="Where to save results and samples. Default: <vault>/.librarian/eval."),
+    ] = None,
     resample: Annotated[
         bool, typer.Option(help="Draw a new sample instead of reusing the saved one.")
     ] = False,
@@ -495,6 +548,7 @@ def eval_cmd(
     if num_ctx:
         s = s.model_copy(update={"ollama_num_ctx": num_ctx})
     vault = _vault(s)
+    out = out or eval_dir(vault)
     cases, population, missing = frozen_cases(
         vault, sample=sample, seed=seed, store=out, resample=resample
     )

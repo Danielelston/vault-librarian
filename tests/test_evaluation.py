@@ -337,3 +337,30 @@ def test_usage_counts_calls_and_tokens():
     u.on_llm_end(LLMResult(generations=[[ChatGeneration(message=msg)]]))
     u.on_llm_end(LLMResult(generations=[[ChatGeneration(message=msg)]]))
     assert (u.calls, u.tokens_in, u.tokens_out) == (2, 20, 6)
+
+
+def test_eval_saves_under_the_vault_by_default(tmp_path, monkeypatch):
+    # Results and frozen samples live with the vault, so they do not depend on the working
+    # directory, and the home screen's eval chart finds them.
+    import shutil
+
+    from typer.testing import CliRunner
+
+    import vault_librarian.config as config
+    from vault_librarian.cli import app
+
+    root = tmp_path / "vault"
+    shutil.copytree(FIXTURE, root)
+    monkeypatch.setenv("LIBRARIAN_VAULT_ROOT", str(root))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    draft = ProposalDraft(dest_folder="Projects/alpha/Design", type="design", project="alpha",
+                          status="draft", rationale="r", confidence=0.9)
+    model = FakeModel(investigate=[AIMessage(content="ready")] * 20, decide=[draft] * 20)
+    monkeypatch.setattr(config, "make_model", lambda settings, provider=None: model)
+    r = CliRunner().invoke(app, ["eval", "--sample", "2", "--no-neighbours"])
+    assert r.exit_code == 0, r.output
+    saved = list((root / ".librarian" / "eval").glob("2*.json"))
+    assert len(saved) == 1 and (root / ".librarian" / "eval" / "samples").is_dir()
+    assert not (elsewhere / ".librarian").exists()

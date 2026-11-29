@@ -16,10 +16,12 @@ import vault_librarian.config as config
 from fakes import FIXTURE_EXCLUDES, FakeEmbedder, FakeModel
 from test_approval import GOOD
 from test_writer import snapshot
+from vault_librarian.activity import ActivityLog
 from vault_librarian.cli import app as cli
 from vault_librarian.graph import build_graph
+from vault_librarian.home import Context, LibrarianApp
 from vault_librarian.triage import open_checkpointer
-from vault_librarian.tui import EditScreen, TriageApp, folder_level
+from vault_librarian.tui import EditScreen, folder_level
 from vault_librarian.vault import Vault
 from vault_librarian.writer import UndoLog
 
@@ -42,12 +44,16 @@ def fake(*drafts, notes=2):
     return FakeModel(investigate=[AIMessage(content="ready")] * notes, decide=list(drafts))
 
 
+def context(vault, setup):
+    return Context(vault=vault, setup=lambda: setup, log=ActivityLog.for_vault(vault))
+
+
 def make_app(vault, model, targets=(NOTE,), batch="b1"):
     def setup(stack):
         saver = stack.enter_context(open_checkpointer(vault))
         return build_graph(model, vault, approval=True, checkpointer=saver)
 
-    return TriageApp(vault, list(targets), batch, setup)
+    return LibrarianApp(context(vault, setup), start="inbox", batch=batch, targets=list(targets))
 
 
 async def until(pilot, cond, timeout=5.0):
@@ -73,7 +79,7 @@ def drive(app, script):
 
 
 def state(app, path):
-    return next(it.state for it in app.items if it.path == path)
+    return next(it.state for it in app.inbox.items if it.path == path)
 
 
 def test_quit_and_reject_leave_the_vault_byte_identical(vault):
@@ -145,7 +151,7 @@ def test_edit_form_refuses_an_invented_folder_then_applies_a_real_one(vault):
         await pilot.press("ctrl+s")
         await until(pilot, lambda: not isinstance(app.screen, EditScreen))
         await until(pilot, lambda: state(app, NOTE) == "ready")  # re-shown after validation
-        assert "area: (none) -> homelab" in str(app.query_one("#proposal").render())
+        assert "area: (none) -> homelab" in str(app.screen.query_one("#proposal").render())
         await pilot.press("a", "ctrl+s")
         await until(pilot, lambda: state(app, NOTE) == "applied")
 
@@ -171,7 +177,7 @@ def test_the_next_note_is_proposed_ahead_but_never_applied(vault):
     async def resume(pilot):
         await until(pilot, lambda: state(app, NOTE) == "ready")
         await pilot.press("s")  # marks it and moves on; nothing sent yet
-        await until(pilot, lambda: app.current == 1 and state(app, OTHER) == "ready")
+        await until(pilot, lambda: app.inbox.current == 1 and state(app, OTHER) == "ready")
         assert state(app, NOTE) == "ready"
         await pilot.press("r", "ctrl+s")
         await until(pilot, lambda: state(app, OTHER) == "rejected")
@@ -192,7 +198,7 @@ def test_approve_is_unavailable_when_the_proposal_is_invalid(vault):
         await until(pilot, lambda: state(app, NOTE) == "needs-human")
         await pilot.press("a", "ctrl+s")
         await pilot.pause(0.1)
-        assert state(app, NOTE) == "needs-human" and app.items[0].staged is None
+        assert state(app, NOTE) == "needs-human" and app.inbox.items[0].staged is None
 
     drive(app, press)
     assert snapshot(vault) == before
@@ -210,7 +216,7 @@ def test_the_index_is_opened_and_used_on_the_graph_thread(vault):
         index.update()
         return build_graph(model, vault, approval=True, checkpointer=saver, index=index)
 
-    app = TriageApp(vault, [NOTE], "b1", setup)
+    app = LibrarianApp(context(vault, setup), start="inbox", batch="b1", targets=[NOTE])
 
     async def approve(pilot):
         await until(pilot, lambda: state(app, NOTE) == "ready")
@@ -218,7 +224,7 @@ def test_the_index_is_opened_and_used_on_the_graph_thread(vault):
         await until(pilot, lambda: state(app, NOTE) in ("applied", "failed"))
 
     result = drive(app, approve)
-    assert result.counts["applied"] == 1, app.items[0].message
+    assert result.counts["applied"] == 1, app.inbox.items[0].message
 
 
 def test_a_marked_answer_can_be_changed_until_submitted(vault):
@@ -228,18 +234,18 @@ def test_a_marked_answer_can_be_changed_until_submitted(vault):
     async def change_mind(pilot):
         await until(pilot, lambda: state(app, NOTE) == "ready")
         await pilot.press("a")
-        assert app.items[0].staged == "approve"
+        assert app.inbox.items[0].staged == "approve"
         await pilot.pause(0.1)
         assert state(app, NOTE) == "ready" and snapshot(vault) == before  # not sent
         await pilot.press("a")  # same key again: unmarked
-        assert app.items[0].staged is None
+        assert app.inbox.items[0].staged is None
         await pilot.press("a", "e")  # marked approve, then decide to edit instead
         await until(pilot, lambda: isinstance(app.screen, EditScreen))
         app.screen.query_one("#folder").value = "Areas/Homelab"
         app.screen.query_one("#project").value = ""
         await pilot.press("ctrl+s")
-        await until(pilot, lambda: state(app, NOTE) == "ready" and app.items[0].answered)
-        assert app.items[0].staged is None  # the edited proposal needs a fresh decision
+        await until(pilot, lambda: state(app, NOTE) == "ready" and app.inbox.items[0].answered)
+        assert app.inbox.items[0].staged is None  # the edited proposal needs a fresh decision
         await pilot.press("a", "ctrl+s")
         await until(pilot, lambda: state(app, NOTE) == "applied")
 
@@ -304,13 +310,13 @@ def test_the_icon_shows_the_marked_choice_and_the_tally_counts_it(vault):
     async def mark(pilot):
         await until(pilot, lambda: state(app, NOTE) == "ready")
         await pilot.press("a")
-        row = app._row(app.items[0])
+        row = app.inbox._row(app.inbox.items[0])
         assert row.plain.startswith("✓ ") and "approve" not in row.plain
-        tally = str(app.query_one("#tally").render())
+        tally = str(app.screen.query_one("#tally").render())
         assert "1 approve" in tally and "ctrl+s" in tally
         await pilot.press("ctrl+s")
         await until(pilot, lambda: state(app, NOTE) == "applied")
-        tally = str(app.query_one("#tally").render())
+        tally = str(app.screen.query_one("#tally").render())
         assert "nothing marked" in tally and "1 applied" in tally and "1 of 2 open" in tally
 
     drive(app, mark)
@@ -328,7 +334,7 @@ def test_rerun_asks_the_model_again_and_writes_nothing(vault):
         await until(pilot, lambda: state(app, NOTE) == "rejected")
         await pilot.press("ctrl+r")
         await until(pilot, lambda: state(app, NOTE) == "ready")
-        assert app.items[0].pending["draft"]["dest_folder"] == "Areas/Homelab"
+        assert app.inbox.items[0].pending["draft"]["dest_folder"] == "Areas/Homelab"
 
     drive(app, rerun)
     assert model.decider.calls == 2 and snapshot(vault) == before

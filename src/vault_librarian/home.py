@@ -1,0 +1,820 @@
+"""The TUI app: a home screen that shows what needs attention, and the pages it opens.
+
+`vlib` opens home. Home reads only cheap things (see `stats.py`): it never calls the model or
+embeds, so it opens at once. The Inbox page's graph thread is prepared in the background once home
+is shown, so the Inbox opens warm; nothing is proposed until you open it.
+
+Pages are Textual modes: 1 Inbox, 2 History, 3 Index, 4 Audit; h or escape returns home.
+"""
+
+import re
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Footer, Label, OptionList, Sparkline, Static
+from textual.widgets.option_list import Option
+
+from vault_librarian import charts, stats
+from vault_librarian.activity import ActivityLog
+from vault_librarian.models import ModelStatus
+from vault_librarian.runner import Runner, Setup
+from vault_librarian.triage import discard, new_batch_id
+from vault_librarian.tui import InboxScreen, Result, RunnerReady, Stepped, Stopped, page_bar
+from vault_librarian.vault import CONVENTION_FILES, Vault
+
+
+@dataclass
+class Context:
+    """What the app needs from outside; the CLI builds it, tests pass fakes."""
+
+    vault: Vault
+    setup: Callable[[], Setup]  # a fresh graph setup for an Inbox session
+    log: ActivityLog
+    eval_dirs: list[Path] = field(default_factory=list)
+    checks: Callable[[], list[Any]] = list  # doctor checks; run off the UI thread
+    models: Callable[[], ModelStatus] | None = None  # Ollama status; run off the UI thread
+    now: Callable[[], datetime] = datetime.now
+
+
+# ---- small widgets -----------------------------------------------------------------
+
+
+class Chart(Static):
+    """A chart drawn at the width it is given, and redrawn when that changes. Never wraps.
+
+    `draw(width, rows)` gets how many list rows to show: `short` / `tall` by terminal height, or,
+    with `fill`, as many as the widget has room for when the layout gives it the spare height."""
+
+    def __init__(self, id: str, short: int = 6, tall: int = 12, fill: bool = False) -> None:
+        super().__init__("", id=id)
+        self.draw: Callable[[int, int], Text] | None = None
+        self.short, self.tall, self.fill = short, tall, fill
+
+    def plot(self, draw: Callable[[int, int], Text]) -> None:
+        self.draw = draw
+        self.refresh(layout=True)
+
+    def rows(self) -> int:
+        tall = self.screen.has_class("-tall")
+        if self.fill and tall and self.screen.has_class("-large"):
+            return max(self.short, self.content_size.height)
+        return self.tall if tall else self.short
+
+    def render(self) -> Text:
+        if self.draw is None:
+            return Text("")
+        width = max(20, self.content_size.width)
+        return charts.cropped(self.draw(width, self.rows()), width)
+
+    def on_resize(self) -> None:
+        self.refresh()
+
+
+EVENT_MARK = {
+    "arrived": ("+", "cyan"), "proposed": ("…", "dim"), "approved": ("✓", "green"),
+    "applied": ("✓", "green"), "edited": ("✎", "yellow"), "rejected": ("✗", "red"),
+    "skipped": ("–", "dim"), "failed": ("!", "red"), "undone": ("↶", "magenta"),
+}
+
+
+class Timeline(Static):
+    """Recent activity, newest first: as many lines as the widget is tall."""
+
+    def __init__(self, id: str) -> None:
+        super().__init__("", id=id)
+        self.events: list[stats.Event] = []
+        self.now = datetime.now()
+
+    def show_events(self, events: list[stats.Event], now: datetime) -> None:
+        self.events, self.now = events, now
+        self.refresh()
+
+    def render(self) -> Text:
+        if not self.events:
+            return Text("nothing yet: arrivals, proposals and decisions appear here", style="dim")
+        rows = max(1, self.content_size.height)
+        width = max(20, self.content_size.width)
+        lines = []
+        for e in self.events[:rows]:
+            mark, style = EVENT_MARK.get(e.kind, ("·", ""))
+            line = Text.assemble((f"{_ago(e.time, self.now):>8}  ", "dim"), (f"{mark} ", style),
+                                 (f"{e.kind:<9}", style), e.name)
+            if e.detail:
+                line.append(f" → {e.detail}", "dim")
+            lines.append(one_line(line, width))
+        return Text("\n").join(lines)
+
+    def on_resize(self) -> None:
+        self.refresh()
+
+
+def one_line(text: Text, width: int) -> Text:
+    """Cut to `width` with an ellipsis. Textual wraps long lines even when told not to."""
+    text = text.copy()
+    text.truncate(width, overflow="ellipsis")
+    return text
+
+
+def card(key: str, title: str, *children, cls: str = "", id: str | None = None) -> Vertical:
+    head = Static(Text.assemble((f"{key} ", "bold yellow"), (title, "bold")), classes="head")
+    return Vertical(head, *children, classes=f"card {cls}".strip(), id=id)
+
+
+def panel(title: str, *children, cls: str = "", id: str | None = None) -> Vertical:
+    box = Vertical(*children, classes=f"panel {cls}".strip(), id=id)
+    box.border_title = title
+    return box
+
+
+def _ago(t: datetime | None, now: datetime) -> str:
+    if t is None:
+        return "never"
+    s = max(0, (now - t).total_seconds())
+    if s < 60:
+        return "just now"
+    if s < 3600:
+        return f"{int(s // 60)}m ago"
+    if s < 86400:
+        return f"{int(s // 3600)}h ago"
+    return f"{int(s // 86400)}d ago"
+
+
+def health_line(checks: list[Any]) -> Text:
+    """One line of `doctor`: the model, conventions, private folders and GPU always, then anything
+    else that is failing. (The index has its own card.)"""
+    by = {c.name: c for c in checks}
+    shown: set[str] = set()
+    items: list[tuple[str, str]] = []  # (mark style, text)
+
+    def add(ok: bool | None, text: str, *names: str) -> None:
+        shown.update(names)
+        style = "green" if ok else ("yellow" if ok is None else "red")
+        items.append((style, f"{'✓' if ok else ('⚠' if ok is None else '✗')} {text}"))
+
+    reach, chat = by.get("ollama reachable"), by.get("ollama chat model")
+    if reach and not reach.ok:
+        add(False, "ollama not reachable", "ollama reachable", "ollama chat model")
+    elif chat:
+        add(chat.ok, f"ollama {chat.detail.split(' ')[0]}" + ("" if chat.ok else " missing"),
+            "ollama reachable", "ollama chat model")
+    conventions = [c for name, c in by.items() if name.startswith("conventions: ")]
+    if conventions:
+        missing = [c.name.split("/")[-1].removesuffix(".md") for c in conventions if not c.ok]
+        required_missing = any(c.required and not c.ok for c in conventions)
+        add(False if required_missing else (None if missing else True),
+            "conventions" + (f" ({', '.join(missing)} missing)" if missing else ""),
+            *(c.name for c in conventions))
+    if private := by.get("private folders"):
+        count = 0 if private.detail.startswith("none") else len(private.detail.split(","))
+        add(private.ok, f"private: {count}", "private folders")
+    if hardware := by.get("hardware"):
+        free = re.search(r"\(([\d.]+) GB free\)", hardware.detail)
+        gpu = f"GPU {free.group(1)} GB free" if free else hardware.detail.split(";")[0]
+        add(True if "GPU" not in gpu or free else None, gpu, "hardware")
+    for c in checks:
+        if c.name not in shown and not c.ok:
+            add(False if c.required else None, f"{c.name}: {c.detail[:50]}", c.name)
+    out = Text("health  ", style="dim")
+    for i, (style, text) in enumerate(items):
+        mark, _, rest = text.partition(" ")
+        out.append(mark + " ", style).append(rest)
+        if i < len(items) - 1:
+            out.append("   ")
+    return out
+
+
+def _days(days: float) -> str:
+    if days < 1:
+        return f"{max(1, int(days * 24))}h"
+    return f"{int(days)}d" if days < 60 else f"{int(days // 30)}mo"
+
+
+FIT = {"fits": ("✓ fits", "green"), "tight": ("~ tight", "yellow"), "no": ("✗ too big", "red"),
+       "?": ("? no GPU", "dim")}
+
+
+def model_lines(status: ModelStatus, now: datetime) -> Text:
+    """Loaded now, then the installed chat models: size, whether it fits the GPU, best eval."""
+    if status.error:
+        return Text(f"Ollama not reachable ({status.error})", style="red")
+    out = Text()
+    if status.loaded:
+        for m in status.loaded:
+            left = ""
+            if m.expires:
+                mins = int((m.expires - now).total_seconds() // 60)
+                left = f" · unloads in {mins}m" if mins >= 0 else ""
+            out.append("loaded  ", "dim").append(m.name, "bold green").append(
+                f"  {m.vram_gb:g} GB VRAM{left}\n", "dim")
+    else:
+        out.append("nothing loaded (the first proposal loads the model)\n", "dim")
+    if not status.installed:
+        return out.append("no chat models installed: ollama pull qwen3:8b", "yellow")
+    width = max(len(m.name) for m in status.installed)
+    out.append(f"{'installed':<{width + 2}}{'size':>7}  {'gpu':<9}  best eval\n", "dim")
+    for m in status.installed:
+        label, style = FIT[m.fit]
+        out.append("▸ " if m.current else "  ", "bold yellow")
+        out.append(f"{m.name:<{width}}", "bold" if m.current else "")
+        out.append(f"{m.size_gb:>6g}G  ", "dim").append(f"{label:<9}", style)
+        out.append(f"  {m.best_eval}%" if m.best_eval is not None else "  –", "")
+        out.append("\n")
+    out.append("▸ in use · fit estimated from size + context", "dim")
+    return out
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    """Yes or no, with what will happen spelled out."""
+
+    DEFAULT_CSS = """
+    ConfirmScreen { align: center middle; }
+    ConfirmScreen #box { width: 80; height: auto; padding: 1 2; border: thick $warning;
+                         background: $surface; }
+    ConfirmScreen #buttons { height: auto; margin-top: 1; }
+    """
+    BINDINGS = [Binding("y", "answer(True)", "Yes"), Binding("n,escape", "answer(False)", "No")]
+
+    def __init__(self, title: str, body: str) -> None:
+        super().__init__()
+        self.title_text, self.body = title, body
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="box"):
+            yield Label(Text(self.title_text, style="bold"))
+            yield Static(self.body)
+            with Horizontal(id="buttons"):
+                yield Button("Yes (y)", variant="warning", id="yes")
+                yield Button("No (n)", id="no")
+
+    def action_answer(self, yes: bool) -> None:
+        self.dismiss(yes)
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+
+# ---- home ----------------------------------------------------------------------------
+
+
+class HomeScreen(Screen):
+    DEFAULT_CSS = """
+    HomeScreen #bar, HomeScreen #health { height: 1; padding: 0 1; background: $panel; }
+    HomeScreen #main { height: 1fr; }
+    HomeScreen #left { width: 1fr; }
+    HomeScreen.-medium #left { width: 58; }
+    HomeScreen.-large #left { width: 62; }
+    /* Height never hides a panel: the cards take what they need (scrolling past 80%), activity
+       takes the rest, and the chart column scrolls if it runs out of room. */
+    HomeScreen #cards { height: auto; max-height: 80%; padding: 0 1; }
+    HomeScreen #activity { height: 1fr; min-height: 5; margin: 0 1; }
+    HomeScreen #timeline { height: 1fr; }
+    HomeScreen #charts { display: none; width: 1fr; height: 1fr; overflow-y: auto; }
+    HomeScreen.-medium #charts { display: block; layout: vertical; }
+    HomeScreen.-large #charts { display: block; layout: horizontal; }
+    HomeScreen .col { display: none; width: 1fr; height: auto; padding-right: 1; }
+    HomeScreen.-medium #col1, HomeScreen.-large #col1, HomeScreen.-large #col2 { display: block; }
+    HomeScreen .wide-only { display: none; }
+    HomeScreen.-large .wide-only { display: block; }
+    /* medium width: every chart, stacked in one column that scrolls when short */
+    HomeScreen.-medium #col2, HomeScreen.-medium .wide-only { display: block; }
+    HomeScreen #inbox-list { height: auto; max-height: 4; border: none; padding: 0; }
+    HomeScreen.-large.-tall #col1 { height: 1fr; }
+    HomeScreen.-large.-tall #corrections-panel { height: 1fr; min-height: 6; }
+    HomeScreen.-large.-tall #corrections { height: 1fr; }
+    HomeScreen.-tall #inbox-list { max-height: 12; }
+    HomeScreen .card { height: auto; border: round $panel-lighten-2; padding: 0 1; }
+    HomeScreen .card.warn { border: round $warning; }
+    HomeScreen .chart { display: none; height: auto; }
+    HomeScreen.-medium .chart, HomeScreen.-large .chart { display: block; }
+    HomeScreen Sparkline { height: 2; }
+    HomeScreen Sparkline.lat { height: 3; }
+    HomeScreen .panel { border: round $panel-lighten-2; padding: 0 1; height: auto; }
+    HomeScreen .panel Static, HomeScreen .card Static { height: auto; }
+    HomeScreen #batches { height: auto; max-height: 6; border: none; padding: 0; }
+    """
+    BINDINGS = [
+        Binding("i", "inbox_list", "Inbox notes"),
+        Binding("b", "batches", "Batches"),
+        Binding("u", "undo_last", "Undo last"),
+        Binding("r", "reload", "Refresh"),
+    ]
+
+    def __init__(self, ctx: Context) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.batches: list[stats.Batch] = []
+        self.history: stats.HistoryStats | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Static(page_bar("home", str(self.ctx.vault.root)), id="bar")
+        with Horizontal(id="main"):
+            with Vertical(id="left"):
+                with VerticalScroll(id="cards"):
+                    root = self.ctx.vault.root
+                    if missing := [f for f in CONVENTION_FILES if not (root / f).is_file()]:
+                        yield card("!", "No conventions doc", Static(Text(
+                            f"missing: {', '.join(missing)}\nDraft one with "
+                            "`vlib survey > draft.md`, review it, and save it there. The agent "
+                            "reads its rules from it.")),
+                            cls="warn")
+                    yield card("1", "Inbox", Static(id="inbox-line"),
+                               OptionList(id="inbox-list"),
+                               Static(Text("arrived per day, 30 days", style="dim"),
+                                      classes="chart"),
+                               Sparkline([], id="arrived", classes="chart"),
+                               Static(id="ages", classes="chart"))
+                    yield card("2", "History", Static(id="history-line"),
+                               Static(Text("filed per day, 30 days", style="dim"),
+                                      classes="chart"),
+                               Sparkline([], id="filed", classes="chart"),
+                               Static(id="recent"))
+                    yield card("3", "Index", Static(id="index-line"), Static(id="index-meter",
+                                                                            classes="chart"),
+                               id="index-card")
+                    yield card("4", "Audit", Static(Text(
+                        "planned: review types and tags of notes the librarian has not checked",
+                        style="dim")))
+                    yield card("b", "Paused batches", Static(id="batches-line"),
+                               OptionList(id="batches"),
+                               Static(Text("↑↓ choose · enter resume · x discard", style="dim")))
+                yield card("·", "Activity", Timeline(id="timeline"), id="activity")
+            with Vertical(id="charts"):
+                with Vertical(id="col1", classes="col"):
+                    yield panel("agent trust, per week", Chart(id="trust"))
+                    yield panel("where filed notes went · 30 days", Chart(id="where"))
+                    yield panel("confidence vs reality", Chart(id="calibration"), cls="wide-only")
+                    yield panel("corrections · proposed → final", Chart(id="corrections",
+                                                                         fill=True),
+                                id="corrections-panel")
+                with Vertical(id="col2", classes="col"):
+                    yield panel("eval · exact folder", Chart(id="eval-cols"))
+                    yield panel("proposal time", Static(id="latency-line"),
+                                Sparkline([], id="latency", classes="lat"))
+                    yield panel("models", Static(id="models"))
+        yield Static(Text("health: checking…", style="dim"), id="health")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.load()
+        self.check_health()
+        self.check_models()
+        self.set_interval(15, self.check_models)  # what Ollama has loaded changes as you work
+
+    def on_screen_resume(self) -> None:
+        self.load()  # back from a page: counts may have changed
+
+    def action_reload(self) -> None:
+        self.load()
+        self.check_health()
+        self.check_models()
+
+    @work(thread=True, exclusive=True, group="models")
+    def check_models(self) -> None:
+        if self.ctx.models is None:
+            return
+        try:
+            status = self.ctx.models()
+        except Exception as exc:  # a hint, never a crash
+            status = ModelStatus(error=f"{type(exc).__name__}")
+        self.app.call_from_thread(self.show_models, status)
+
+    def show_models(self, status: ModelStatus) -> None:
+        self.query_one("#models", Static).update(model_lines(status, self.ctx.now()))
+
+    # ---- data, read off the UI thread ----------------------------------
+
+    @work(thread=True, exclusive=True, group="load")
+    def load(self) -> None:
+        ctx, now = self.ctx, self.ctx.now()
+        # Note arrivals first, so the timeline shows them at once.
+        ctx.log.track_inbox(ctx.vault, [n.path for n in ctx.vault.inbox()])
+        data = {
+            "inbox": stats.inbox_stats(ctx.vault, ctx.log, now),
+            "history": stats.history_stats(ctx.vault, now),
+            "decisions": stats.decision_stats(ctx.log, now),
+            "batches": stats.paused_batches(ctx.vault),
+            "index": stats.index_stats(ctx.vault),
+            "evals": stats.eval_runs(ctx.eval_dirs),
+            "activity": stats.activity(ctx.vault, ctx.log),
+            "corrections": stats.corrections(ctx.log),
+        }
+        self.app.call_from_thread(self.show, data, now)
+
+    @work(thread=True, exclusive=True, group="health")
+    def check_health(self) -> None:
+        try:
+            checks = self.ctx.checks()
+        except Exception as exc:  # health is a hint, never a crash
+            checks = [type("C", (), {"name": "doctor", "ok": False, "detail": str(exc),
+                                     "required": True})()]
+        self.app.call_from_thread(self.show_health, checks)
+
+    def show_health(self, checks: list[Any]) -> None:
+        self.query_one("#health", Static).update(health_line(checks))
+
+    def show(self, d: dict[str, Any], now: datetime) -> None:
+        q = self.query_one
+        inbox: stats.InboxStats = d["inbox"]
+        hist: stats.HistoryStats = d["history"]
+        dec: stats.DecisionStats = d["decisions"]
+        idx: stats.IndexStats = d["index"]
+        self.batches, self.history = d["batches"], hist
+
+        paused = sum(len(b.paused) for b in self.batches)
+        line = Text.assemble((str(inbox.waiting), "bold"), " waiting")
+        if self.batches:
+            line.append(f" · resumes batch {self.batches[0].id} ({len(self.batches[0].paused)} "
+                        "paused)", "dim")
+        q("#inbox-line", Static).update(line)
+        waiting = q("#inbox-list", OptionList)
+        waiting.clear_options()
+        room = max(20, q("#left").size.width - 8)  # the card's border, padding and scrollbar
+        waiting.add_options([
+            Option(one_line(Text.assemble((f"{_days(w.days):>4}  ", "dim"), (w.title, "bold"),
+                                          (f"  {w.snippet}" if w.snippet else "", "dim")), room),
+                   id=w.path)
+            for w in inbox.notes
+        ])
+        waiting.display = bool(inbox.notes)
+        q("#timeline", Timeline).show_events(d["activity"], now)
+        q("#arrived", Sparkline).data = inbox.arrived
+        q("#ages", Static).update(Text("waiting for\n", style="dim").append_text(
+            charts.hbars(inbox.ages, 18, "yellow")) if inbox.waiting else Text(""))
+
+        q("#history-line", Static).update(Text.assemble(
+            (str(hist.this_week), "bold"), " applied this week · last ",
+            _ago(hist.last, now), f" · {hist.undone} undone"))
+        q("#filed", Sparkline).data = hist.filed
+        recent = Text()
+        for e in hist.recent[:3]:
+            t = stats._time(e.get("time"))
+            folder, _, name = e["dst"].rpartition("/")
+            recent.append(f"{_ago(t, now):>8}  ", "dim").append(name).append(
+                f" → {folder}\n", "dim")
+        if hist.recent:
+            recent.append("u undo the newest", "dim")
+        q("#recent", Static).update(recent)
+
+        card3 = q("#index-card")
+        card3.set_class(not idx.fresh, "warn")
+        if not idx.exists:
+            q("#index-line", Static).update(Text("no index yet: run `vlib index`", style="yellow"))
+        elif idx.fresh:
+            q("#index-line", Static).update(Text.assemble(("up to date", "green"),
+                                                         f" · {idx.indexed} notes"))
+        else:
+            parts = [f"{idx.stale} notes new or changed"]
+            if idx.new_folders:
+                parts.append(f"{len(idx.new_folders)} folders not indexed")
+            if idx.removed:
+                parts.append(f"{idx.removed} removed")
+            q("#index-line", Static).update(Text("⚠ " + " · ".join(parts) + " since last update",
+                                                 style="yellow"))
+        q("#index-meter", Static).update(charts.meter("indexed", idx.indexed, idx.total))
+
+        q("#batches-line", Static).update(Text.assemble(
+            (str(len(self.batches)), "bold"), " paused · ", (str(paused), "bold"), " notes waiting")
+            if self.batches else Text("none paused", style="dim"))
+        options = q("#batches", OptionList)
+        options.clear_options()
+        options.add_options([
+            Option(Text.assemble((b.id, "bold"), f"   {len(b.paused)} paused · started ",
+                                 _ago(b.started, now)), id=b.id)
+            for b in self.batches
+        ])
+        options.display = bool(self.batches)
+
+        q("#trust", Chart).plot(lambda w, rows: charts.stacked(dec.weeks, 0, fit=w))
+        q("#where", Chart).plot(lambda w, rows: charts.hbars(hist.where, 0, fit=w, limit=rows))
+        fixes = d["corrections"]
+
+        def corrections(w: int, rows: int) -> Text:
+            if not fixes:
+                return Text("no corrections yet: edits and rejections show here", style="dim")
+            lines = [Text.assemble((f"×{n:<3}", "bold"), (was, "yellow"), (" → ", "dim"),
+                                   (now_, "red" if now_ == stats.REJECTED else "green"))
+                     for was, now_, n in fixes[:rows]]
+            more = len(fixes) - rows
+            if more > 0:
+                lines.append(Text(f"… {more} more", style="dim"))
+            return Text("\n").join(lines)
+
+        q("#corrections", Chart).plot(corrections)
+
+        def calibration(w: int, rows: int) -> Text:
+            if not dec.calibration:
+                return Text("no decisions logged yet", style="dim")
+            return charts.hbars(dec.calibration, 0, "green", fit=w,
+                                suffix=lambda r: f" {r[1]}%  n={r[2]}").append(
+                "\napproved as proposed, by confidence", "dim")
+
+        q("#calibration", Chart).plot(calibration)
+        evals = d["evals"]
+
+        cols = [(r.model, f"{r.date[4:6]}-{r.date[6:]}", r.folder, r.cloud) for r in evals]
+        q("#eval-cols", Chart).plot(lambda w, rows: charts.columns(cols, fit=w))
+        if dec.seconds:
+            med = sorted(dec.seconds)[len(dec.seconds) // 2]
+            q("#latency-line", Static).update(Text.assemble(
+                (f"last {len(dec.seconds)} proposals · median ", "dim"), f"{med:.0f}s",
+                (" · max ", "dim"), f"{max(dec.seconds):.0f}s", (f" · {dec.model}", "dim")))
+        else:
+            q("#latency-line", Static).update(Text("no proposals logged yet", style="dim"))
+        q("#latency", Sparkline).data = dec.seconds
+
+    # ---- actions -------------------------------------------------------
+
+    def action_inbox_list(self) -> None:
+        options = self.query_one("#inbox-list", OptionList)
+        if options.option_count:
+            options.focus()
+            options.highlighted = 0
+
+    @on(OptionList.OptionSelected, "#inbox-list")
+    def _open_note(self, event: OptionList.OptionSelected) -> None:
+        self.app.open_inbox(focus=event.option.id)
+
+    def action_batches(self) -> None:
+        if self.batches:
+            q = self.query_one("#batches", OptionList)
+            q.focus()
+            q.highlighted = 0
+
+    @on(OptionList.OptionSelected, "#batches")
+    def _resume(self, event: OptionList.OptionSelected) -> None:
+        self.app.open_inbox(batch=event.option.id)
+
+    def key_x(self) -> None:
+        options = self.query_one("#batches", OptionList)
+        if self.focused is not options or options.highlighted is None:
+            return
+        batch = next(b for b in self.batches if b.id == options.get_option_at_index(
+            options.highlighted).id)
+        if self.app.inbox is not None and self.app.inbox.batch == batch.id \
+                and self.app.inbox.shown:
+            self.notify("That batch is open in the Inbox page.", severity="warning")
+            return
+
+        def done(yes: bool) -> None:
+            if yes:
+                self.app.forget_inbox(batch.id)
+                discard(self.ctx.vault, batch.id, batch.paused)
+                self.notify(f"discarded batch {batch.id}")
+                self.load()
+
+        self.app.push_screen(ConfirmScreen(
+            f"Discard batch {batch.id}?",
+            f"Forgets the paused proposals for {len(batch.paused)} note(s). Nothing was written "
+            "for them, and the notes stay in the Inbox to be proposed again."), done)
+
+    def action_undo_last(self) -> None:
+        if not self.history or not self.history.recent:
+            self.notify("Nothing to undo.")
+            return
+        e = self.history.recent[0]
+
+        def done(yes: bool) -> None:
+            if yes:
+                from vault_librarian.writer import undo
+
+                for entry, error in undo(self.ctx.vault, last=1):
+                    if error:
+                        self.notify(f"not undone: {error}", severity="error")
+                    else:
+                        self.notify(f"restored {entry['src']}")
+                self.load()
+
+        self.app.push_screen(ConfirmScreen(
+            "Undo the newest change?",
+            f"Moves {e['dst']} back to {e['src']} and restores its frontmatter."), done)
+
+
+# ---- pages still to come -----------------------------------------------------------
+
+
+class PlannedPage(Screen):
+    DEFAULT_CSS = """
+    PlannedPage #bar { height: 1; padding: 0 1; background: $panel; }
+    PlannedPage #what { padding: 1 2; }
+    """
+
+    def __init__(self, name: str, text: str) -> None:
+        super().__init__()
+        self.page, self.text = name, text
+
+    def compose(self) -> ComposeResult:
+        yield Static(page_bar(self.page), id="bar")
+        yield Static(Text(self.text), id="what")
+        yield Footer()
+
+
+PLANNED = {
+    "history": "History and undo are coming to this page.\n\nFor now: `vlib history` lists applied "
+               "changes, `vlib undo` reverses the newest (or --batch ID), and home's `u` undoes "
+               "the newest after asking.",
+    "index": "Index and folders are coming to this page: what is stale, new folders, and updating "
+             "with progress.\n\nFor now: `vlib index` brings the related-notes index up to date.",
+    "audit": "Audit is coming to this page: types and tags of notes the librarian has not "
+             "checked, against your conventions doc, fixed with approval and undo.",
+}
+
+
+# ---- the app -----------------------------------------------------------------------
+
+
+class LibrarianApp(App[Result | None]):
+    TITLE = "vault-librarian"
+    HORIZONTAL_BREAKPOINTS = [(0, "-small"), (110, "-medium"), (170, "-large")]
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (50, "-tall")]
+    BINDINGS = [
+        Binding("1", "page('inbox')", "Inbox"),
+        Binding("2", "page('history')", "History"),
+        Binding("3", "page('index')", "Index"),
+        Binding("4", "page('audit')", "Audit"),
+        Binding("0,h,escape", "page('home')", "Home", show=False),
+        Binding("q", "quit_app", "Quit"),
+    ]
+
+    def __init__(self, ctx: Context, start: str = "home", batch: str | None = None,
+                 targets: list[str] | None = None) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.first = start
+        self.first_batch, self.first_targets = batch, targets
+        self.inbox: InboxScreen | None = None
+        self.retired: list[Runner] = []  # runners of replaced Inbox sessions, stopped at exit
+        self.quit_armed = False
+        self.closing = False
+
+    def on_mount(self) -> None:
+        self.add_mode("home", lambda: HomeScreen(self.ctx))
+        for name, text in PLANNED.items():
+            self.add_mode(name, lambda name=name, text=text: PlannedPage(name, text))
+        if self.first == "inbox":
+            self.open_inbox(self.first_batch, self.first_targets)
+        else:
+            self.switch_mode("home")
+            self.call_after_refresh(self._warm)
+
+    # ---- inbox sessions ------------------------------------------------
+
+    def _default_batch(self) -> str:
+        paused = stats.paused_batches(self.ctx.vault)
+        return paused[0].id if paused else new_batch_id()
+
+    def _targets(self, batch: str) -> list[str]:
+        inbox = [n.path for n in self.ctx.vault.inbox()]
+        paused = next((b.paused for b in stats.paused_batches(self.ctx.vault) if b.id == batch), [])
+        return inbox + [p for p in paused if p not in inbox and (self.ctx.vault.root / p).is_file()]
+
+    def _session(self, batch: str | None, targets: list[str] | None) -> InboxScreen:
+        """The Inbox page for `batch` (default: the newest paused batch, else a new one)."""
+        batch = batch or (self.inbox.batch if self.inbox else self._default_batch())
+        if self.inbox is not None and self.inbox.batch == batch and targets is None:
+            return self.inbox
+        self.forget_inbox()
+        self.ctx.log.track_inbox(self.ctx.vault, [n.path for n in self.ctx.vault.inbox()])
+        page = InboxScreen(self.ctx.vault, targets or self._targets(batch), batch,
+                           self.ctx.setup(), log=self.ctx.log)
+        self.inbox = page
+        self.add_mode("inbox", lambda: page)
+        return page
+
+    def forget_inbox(self, batch: str | None = None) -> None:
+        """Drop the current Inbox session (if `batch` is given, only if it is that batch)."""
+        if self.inbox is None or (batch is not None and self.inbox.batch != batch):
+            return
+        old, self.inbox = self.inbox, None
+        if self.current_mode == "inbox":
+            self.switch_mode("home")
+        self.remove_mode("inbox")
+        self.retired.append(old.runner)
+        threading.Thread(target=old.runner.stop, daemon=True).start()
+
+    def _warm(self) -> None:
+        """Open the Inbox's index and checkpoints in the background, so `1` opens it warm."""
+        if self.ctx.vault.inbox() or stats.paused_batches(self.ctx.vault):
+            self._session(None, None).start(self)
+
+    def open_inbox(self, batch: str | None = None, targets: list[str] | None = None,
+                   focus: str | None = None) -> None:
+        page = self._session(batch, targets)
+        if not page.items:
+            self.notify("The Inbox is empty.")
+            self.switch_mode("home")
+            return
+        if focus:
+            page.focus_note(focus)
+        self.switch_mode("inbox")
+
+    # ---- messages from runner threads ----------------------------------
+
+    def on_stepped(self, message: Stepped) -> None:
+        message.page.stepped(message)
+
+    def on_runner_ready(self, message: RunnerReady) -> None:
+        message.page.runner_ready(message.error)
+
+    # ---- navigation and quitting ----------------------------------------
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if isinstance(self.screen, ModalScreen):
+            return False  # typing in a form: digits and q are text
+        return True
+
+    def action_page(self, name: str) -> None:
+        if name == "inbox":
+            self.open_inbox()
+        else:
+            self.switch_mode(name)
+
+    async def action_quit(self) -> None:  # ctrl+q: same as q, never cut a step short
+        self.action_quit_app()
+
+    def action_quit_app(self) -> None:
+        if self.closing:
+            return
+        marked = self.inbox.marked() if self.inbox else 0
+        if marked and not self.quit_armed:
+            self.quit_armed = True
+            self.notify(f"{marked} marked note(s) not submitted: ctrl+s in the Inbox to submit, "
+                        "or q again to quit without them (they stay paused).", severity="warning")
+            return
+        self.closing = True
+        runners = self.retired + ([self.inbox.runner] if self.inbox else [])
+        if self.inbox:
+            self.inbox.closing = True
+        if any(r._thread.is_alive() for r in runners):
+            self.notify("Pausing: finishing the step in progress…")
+
+        def shutdown() -> None:
+            for r in runners:
+                r.stop()  # waits for a running model call; nothing is left half-done
+            self.post_message(Stopped())
+
+        threading.Thread(target=shutdown, name="librarian-stop", daemon=True).start()
+
+    def on_stopped(self, message: Stopped) -> None:
+        touched = self.inbox is not None and any(i.state != "new" for i in self.inbox.items)
+        self.exit(self.inbox.result() if touched else None)
+
+    def stop_all(self) -> None:
+        """For the CLI once the app has returned, however it ended."""
+        for r in self.retired + ([self.inbox.runner] if self.inbox else []):
+            r.stop()
+
+
+class FirstRunApp(App[None]):
+    """Shown when no vault is configured: what to set up, and what `doctor` sees now."""
+
+    TITLE = "vault-librarian: setup"
+    CSS = "#steps { padding: 1 2; } #checks { padding: 0 2; }"
+    BINDINGS = [Binding("q,escape", "quit", "Quit")]
+
+    def __init__(self, checks: Callable[[], list[Any]]) -> None:
+        super().__init__()
+        self.checks = checks
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text.assemble(
+            ("Welcome to vault-librarian\n\n", "bold"),
+            "No vault is configured yet. To start:\n\n",
+            ("1. ", "bold yellow"), "Point it at your vault, ideally a copy to begin with. Put\n",
+            "     LIBRARIAN_VAULT_ROOT=/path/to/your/vault\n",
+            "   in ~/.config/vault-librarian/.env (or a .env where you run it).\n",
+            "   Folders to keep private go in LIBRARIAN_PRIVATE_FOLDERS (comma-separated).\n",
+            ("2. ", "bold yellow"), "Run `vlib doctor` to check the vault, Ollama and your GPU.\n",
+            ("3. ", "bold yellow"), "No conventions doc yet? `vlib survey > draft.md` drafts one "
+            "from your vault.\n",
+            ("4. ", "bold yellow"), "Run `vlib` again.\n",
+        ), id="steps")
+        yield Static(Text("doctor: checking…", style="dim"), id="checks")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.run_checks()
+
+    @work(thread=True)
+    def run_checks(self) -> None:
+        try:
+            checks = self.checks()
+        except Exception as exc:
+            self.call_from_thread(self.query_one("#checks", Static).update, f"doctor failed: {exc}")
+            return
+        out = Text("doctor now:\n", style="dim")
+        for c in checks:
+            mark, style = ("ok  ", "green") if c.ok else (("FAIL", "red") if c.required
+                                                          else ("warn", "yellow"))
+            out.append(f"[{mark}] ", style).append(f"{c.name}: {c.detail}\n")
+        self.call_from_thread(self.query_one("#checks", Static).update, out)
