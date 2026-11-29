@@ -1,0 +1,350 @@
+"""`librarian tui` driven headless with Textual's Pilot, on a copy of the fixture vault.
+
+The same guarantees as `triage`: nothing is written without an approval, an approve writes exactly
+what the CLI writes, and a paused batch resumes without a new model call.
+"""
+
+import asyncio
+import shutil
+from pathlib import Path
+
+import pytest
+from langchain_core.messages import AIMessage
+from typer.testing import CliRunner
+
+import vault_librarian.config as config
+from fakes import FIXTURE_EXCLUDES, FakeEmbedder, FakeModel
+from test_approval import GOOD
+from test_writer import snapshot
+from vault_librarian.cli import app as cli
+from vault_librarian.graph import build_graph
+from vault_librarian.triage import open_checkpointer
+from vault_librarian.tui import EditScreen, TriageApp, folder_level
+from vault_librarian.vault import Vault
+from vault_librarian.writer import UndoLog
+
+FIXTURE = Path(__file__).parent / "fixtures" / "vault"
+NOTE = "Inbox/already tagged.md"
+OTHER = "Inbox/loose idea.md"
+
+
+def copy_vault(root: Path) -> Vault:
+    shutil.copytree(FIXTURE, root)
+    return Vault(root, FIXTURE_EXCLUDES)
+
+
+@pytest.fixture
+def vault(tmp_path):
+    return copy_vault(tmp_path / "vault")
+
+
+def fake(*drafts, notes=2):
+    return FakeModel(investigate=[AIMessage(content="ready")] * notes, decide=list(drafts))
+
+
+def make_app(vault, model, targets=(NOTE,), batch="b1"):
+    def setup(stack):
+        saver = stack.enter_context(open_checkpointer(vault))
+        return build_graph(model, vault, approval=True, checkpointer=saver)
+
+    return TriageApp(vault, list(targets), batch, setup)
+
+
+async def until(pilot, cond, timeout=5.0):
+    for _ in range(int(timeout / 0.02)):
+        if cond():
+            return
+        await pilot.pause(0.02)
+    raise AssertionError("timed out waiting for the TUI")
+
+
+def drive(app, script):
+    """Run the app headless, `script(pilot)` drives it; returns what the app exited with."""
+
+    async def main():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await script(pilot)
+            if app.is_running:
+                await pilot.press("q")
+                await until(pilot, lambda: not app.is_running)
+        return app.return_value
+
+    return asyncio.run(main())
+
+
+def state(app, path):
+    return next(it.state for it in app.items if it.path == path)
+
+
+def test_quit_and_reject_leave_the_vault_byte_identical(vault):
+    before = snapshot(vault)
+    app = make_app(vault, fake(GOOD))
+
+    async def script(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+
+    result = drive(app, script)
+    assert result.unfinished == 1 and snapshot(vault) == before
+
+    app = make_app(vault, fake())  # resumes the paused note: no model call possible
+
+    async def reject(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("r", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "rejected")
+
+    result = drive(app, reject)
+    assert result.counts["rejected"] == 1 and snapshot(vault) == before
+
+
+def test_approve_writes_exactly_what_the_cli_writes(tmp_path, monkeypatch):
+    tui_vault = copy_vault(tmp_path / "a")
+    app = make_app(tui_vault, fake(GOOD))
+
+    async def approve(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "applied")
+
+    assert drive(app, approve).counts["applied"] == 1
+
+    cli_vault = copy_vault(tmp_path / "b")
+    monkeypatch.setenv("LIBRARIAN_VAULT_ROOT", str(cli_vault.root))
+    monkeypatch.chdir(tmp_path)
+    model = fake(GOOD)
+    monkeypatch.setattr(config, "make_model", lambda settings, provider=None: model)
+    monkeypatch.setattr(config, "make_embedder", lambda settings: FakeEmbedder())
+    monkeypatch.setattr("vault_librarian.cli._open_index", lambda *a, **k: None)
+    r = CliRunner().invoke(cli, ["triage", NOTE, "--batch", "b1"], input="a\n")
+    assert r.exit_code == 0, r.output
+
+    assert snapshot(tui_vault) == snapshot(cli_vault)
+    volatile = ("id", "time")
+    entries = [
+        [{k: v for k, v in e.items() if k not in volatile} for e in UndoLog.for_vault(v).applied()]
+        for v in (tui_vault, cli_vault)
+    ]
+    assert entries[0] == entries[1] and len(entries[0]) == 1
+
+
+def test_edit_form_refuses_an_invented_folder_then_applies_a_real_one(vault):
+    app = make_app(vault, fake(GOOD))
+
+    async def edit(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("e")
+        await until(pilot, lambda: isinstance(app.screen, EditScreen))
+        form = app.screen
+        form.query_one("#folder").value = "Resources/Invented"
+        await pilot.press("ctrl+s")
+        assert isinstance(app.screen, EditScreen)  # still open: nothing sent
+        assert "does not exist" in str(form.query_one("#error").render())
+        form.query_one("#folder").value = "Areas/Homelab"
+        form.query_one("#type").value = "how-to"
+        form.query_one("#project").value = ""
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: not isinstance(app.screen, EditScreen))
+        await until(pilot, lambda: state(app, NOTE) == "ready")  # re-shown after validation
+        assert "area: (none) -> homelab" in str(app.query_one("#proposal").render())
+        await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "applied")
+
+    drive(app, edit)
+    assert (vault.root / "Areas/Homelab/already tagged.md").exists()
+
+
+def test_the_next_note_is_proposed_ahead_but_never_applied(vault):
+    before = snapshot(vault)
+    model = fake(GOOD, GOOD)
+    app = make_app(vault, model, targets=(NOTE, OTHER))
+
+    async def look(pilot):
+        await until(pilot, lambda: state(app, OTHER) == "ready")  # no key pressed
+        assert state(app, NOTE) == "ready" and model.decider.calls == 2
+
+    result = drive(app, look)
+    assert result.unfinished == 2 and snapshot(vault) == before
+
+    model = fake()  # both resume from their checkpoints
+    app = make_app(vault, model, targets=(NOTE, OTHER))
+
+    async def resume(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("s")  # marks it and moves on; nothing sent yet
+        await until(pilot, lambda: app.current == 1 and state(app, OTHER) == "ready")
+        assert state(app, NOTE) == "ready"
+        await pilot.press("r", "ctrl+s")
+        await until(pilot, lambda: state(app, OTHER) == "rejected")
+        assert state(app, NOTE) == "skipped"
+
+    result = drive(app, resume)
+    assert model.decider.calls == 0
+    assert result.counts["skipped"] == 1 and result.counts["rejected"] == 1
+    assert snapshot(vault) == before
+
+
+def test_approve_is_unavailable_when_the_proposal_is_invalid(vault):
+    bad = GOOD.model_copy(update={"dest_folder": "Inbox"})
+    before = snapshot(vault)
+    app = make_app(vault, fake(bad, bad))
+
+    async def press(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "needs-human")
+        await pilot.press("a", "ctrl+s")
+        await pilot.pause(0.1)
+        assert state(app, NOTE) == "needs-human" and app.items[0].staged is None
+
+    drive(app, press)
+    assert snapshot(vault) == before
+
+
+def test_the_index_is_opened_and_used_on_the_graph_thread(vault):
+    # SQLite connections are bound to their thread; the runner opens the index where it is used.
+    from vault_librarian.index import Index
+
+    model = fake(GOOD)
+
+    def setup(stack):
+        saver = stack.enter_context(open_checkpointer(vault))
+        index = stack.enter_context(Index(vault, FakeEmbedder(), "fake"))
+        index.update()
+        return build_graph(model, vault, approval=True, checkpointer=saver, index=index)
+
+    app = TriageApp(vault, [NOTE], "b1", setup)
+
+    async def approve(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) in ("applied", "failed"))
+
+    result = drive(app, approve)
+    assert result.counts["applied"] == 1, app.items[0].message
+
+
+def test_a_marked_answer_can_be_changed_until_submitted(vault):
+    before = snapshot(vault)
+    app = make_app(vault, fake(GOOD))
+
+    async def change_mind(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("a")
+        assert app.items[0].staged == "approve"
+        await pilot.pause(0.1)
+        assert state(app, NOTE) == "ready" and snapshot(vault) == before  # not sent
+        await pilot.press("a")  # same key again: unmarked
+        assert app.items[0].staged is None
+        await pilot.press("a", "e")  # marked approve, then decide to edit instead
+        await until(pilot, lambda: isinstance(app.screen, EditScreen))
+        app.screen.query_one("#folder").value = "Areas/Homelab"
+        app.screen.query_one("#project").value = ""
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "ready" and app.items[0].answered)
+        assert app.items[0].staged is None  # the edited proposal needs a fresh decision
+        await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "applied")
+
+    drive(app, change_mind)
+    assert (vault.root / "Areas/Homelab/already tagged.md").exists()
+
+
+def test_quit_with_marked_notes_warns_once(vault):
+    before = snapshot(vault)
+    app = make_app(vault, fake(GOOD))
+
+    async def quit_twice(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("a", "q")
+        await pilot.pause(0.1)
+        assert app.is_running and app.quit_armed
+        await pilot.press("q")
+        await until(pilot, lambda: not app.is_running)
+
+    result = drive(app, quit_twice)
+    assert result.unfinished == 1 and snapshot(vault) == before
+
+
+FOLDERS = ("Areas", "Areas/Homelab", "Areas/Health", "Projects", "Projects/alpha",
+           "Projects/alpha/Design", "Resources", "Resources/Vault")
+
+
+def test_folder_level_lists_one_level_filtered_by_what_is_typed():
+    assert folder_level(FOLDERS, "") == ("top level", ["Areas", "Projects", "Resources"])
+    assert folder_level(FOLDERS, "pro") == ("top level", ["Projects"])
+    assert folder_level(FOLDERS, "Areas") == ("Areas/", ["Areas/Homelab", "Areas/Health"])
+    assert folder_level(FOLDERS, "Areas/") == ("Areas/", ["Areas/Homelab", "Areas/Health"])
+    assert folder_level(FOLDERS, "areas/ho") == ("areas/", ["Areas/Homelab"])
+    assert folder_level(FOLDERS, "Projects/alpha") == ("Projects/alpha/", ["Projects/alpha/Design"])
+    # a folder with no subfolders: show its level, so its siblings stay visible
+    assert folder_level(FOLDERS, "Areas/Homelab") == ("Areas/", ["Areas/Homelab"])
+
+
+def test_picking_from_the_folder_list_fills_the_field(vault):
+    app = make_app(vault, fake(GOOD))
+
+    async def pick(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("e")
+        await until(pilot, lambda: isinstance(app.screen, EditScreen))
+        form = app.screen
+        form.query_one("#folder").value = "Areas/"
+        await pilot.pause(0.05)
+        await pilot.press("down")  # from the field into the list
+        assert form.focused is form.query_one("#folders")
+        await pilot.press("enter")
+        assert form.query_one("#folder").value == "Areas/Homelab"
+        assert form.focused is form.query_one("#folder")
+        await pilot.press("escape")
+
+    drive(app, pick)
+
+
+def test_the_icon_shows_the_marked_choice_and_the_tally_counts_it(vault):
+    app = make_app(vault, fake(GOOD, GOOD), targets=(NOTE, OTHER))
+
+    async def mark(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("a")
+        row = app._row(app.items[0])
+        assert row.plain.startswith("✓ ") and "approve" not in row.plain
+        tally = str(app.query_one("#tally").render())
+        assert "1 approve" in tally and "ctrl+s" in tally
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "applied")
+        tally = str(app.query_one("#tally").render())
+        assert "nothing marked" in tally and "1 applied" in tally and "1 of 2 open" in tally
+
+    drive(app, mark)
+
+
+def test_rerun_asks_the_model_again_and_writes_nothing(vault):
+    before = snapshot(vault)
+    second = GOOD.model_copy(update={"dest_folder": "Areas/Homelab", "project": None})
+    model = fake(GOOD, second)
+    app = make_app(vault, model)
+
+    async def rerun(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("r", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "rejected")
+        await pilot.press("ctrl+r")
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        assert app.items[0].pending["draft"]["dest_folder"] == "Areas/Homelab"
+
+    drive(app, rerun)
+    assert model.decider.calls == 2 and snapshot(vault) == before
+
+
+def test_an_applied_note_cannot_be_rerun(vault):
+    model = fake(GOOD)
+    app = make_app(vault, model)
+
+    async def approve_then_rerun(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: state(app, NOTE) == "applied")
+        await pilot.press("ctrl+r")
+        await pilot.pause(0.1)
+        assert state(app, NOTE) == "applied"
+
+    drive(app, approve_then_rerun)
+    assert model.decider.calls == 1

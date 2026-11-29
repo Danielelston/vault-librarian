@@ -9,13 +9,16 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from vault_librarian.vault import Vault
+
+if TYPE_CHECKING:
+    from vault_librarian.activity import ActivityLog
 from vault_librarian.writer import STATE_DIR, merge_tags
 
 CHECKPOINTS = "checkpoints.sqlite"
@@ -109,6 +112,75 @@ def parse_edit(
     return edits
 
 
+def form_edits(
+    folder: str,
+    kind: str,
+    tags: list[str],
+    keep: list[int],
+    project: str,
+    links: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Proposal edits from the TUI's edit form. Unlike the typed line every field is filled in,
+    so an empty project means "none" (the writer removes the line) rather than "keep"."""
+    return {
+        "dest_folder": folder.strip().strip("/"),
+        "type": kind.strip(),
+        "tags": list(dict.fromkeys(t.strip() for t in tags if t.strip())),
+        "related": [
+            {"path": links[n - 1]["path"], "reason": links[n - 1]["reason"]}
+            for n in dict.fromkeys(keep)
+            if 1 <= n <= len(links)
+        ],
+        "project": project.strip().lower() or None,
+    }
+
+
+def can_approve(pending: dict[str, Any]) -> bool:
+    return pending.get("draft") is not None and not pending.get("errors")
+
+
+def pending_lines(pending: dict[str, Any]) -> list[str]:
+    """What `approve` is asking, as plain lines: reasons, errors, then the change if it is valid."""
+    lines = []
+    for reason in pending["reasons"]:
+        if reason not in pending["errors"]:  # give_up repeats the errors as reasons
+            lines.append(f"! {reason}")
+    lines += [f"x {error}" for error in pending["errors"]]
+    draft = pending["draft"]
+    if draft and not pending["errors"]:
+        name = pending["note_path"].rsplit("/", 1)[-1]
+        lines.append(f"move  -> {draft['dest_folder'].strip('/')}/{name}")
+        for key, new in pending["changes"].items():
+            old = pending["current"].get(key)
+            lines.append(f"{key}: {_shown(old)} -> {'(removed)' if new is None else _shown(new)}")
+        for n, link in enumerate(pending.get("links", []), 1):
+            lines.append(f"link {n} + [[{link['link']}]]  {link['reason']}".rstrip())
+        lines.append(f"confidence {draft['confidence']:.2f}: {draft['rationale']}")
+    return lines
+
+
+def _shown(value: Any) -> str:
+    if value is None:
+        return "(none)"
+    return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+
+
+Outcome = Literal["applied", "rejected", "skipped", "failed"]
+
+
+def outcome(values: dict[str, Any]) -> tuple[Outcome, str]:
+    """How a finished note ended, and a line saying so."""
+    if values.get("error"):
+        return "failed", f"could not read: {values['error']}"
+    if values.get("applied"):
+        return "applied", f"applied -> {values['applied']['dst']}"
+    if values.get("apply_error"):
+        return "failed", f"not applied: {values['apply_error']}"
+    if values.get("decision") == "reject":
+        return "rejected", "rejected"
+    return "skipped", "skipped"
+
+
 def new_batch_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
 
@@ -135,13 +207,40 @@ def status(graph, batch: str, note_path: str) -> Status:
     return "paused" if snap.next else "done"
 
 
-def advance(graph, batch: str, note_path: str, answer: dict[str, Any] | None = None) -> Step:
-    """Start a note, or resume it with the human's answer. Returns where it stopped."""
+def forget(graph, batch: str, note_path: str) -> None:
+    """Drop the note's checkpoints in this batch, so the next `advance` proposes it afresh.
+
+    Only for notes nothing was written for: the undo log, not the checkpoint, records what was
+    applied.
+    """
+    graph.checkpointer.delete_thread(_config(batch, note_path)["configurable"]["thread_id"])
+
+
+def advance(
+    graph,
+    batch: str,
+    note_path: str,
+    answer: dict[str, Any] | None = None,
+    log: "ActivityLog | None" = None,
+) -> Step:
+    """Start a note, or resume it with the human's answer. Returns where it stopped.
+
+    With a `log`, a fresh proposal and a finished decision are recorded, once each: a call that
+    only reads back a paused or finished note logs nothing."""
     cfg = _config(batch, note_path)
+    started = time.monotonic()
+    proposed = False
     if answer is not None:
         graph.invoke(Command(resume=answer), cfg)
     elif not graph.get_state(cfg).values:
         graph.invoke({"note_path": note_path, "batch": batch}, cfg)
+        proposed = True
     snap = graph.get_state(cfg)
     pending = snap.interrupts[0].value if snap.interrupts else None
-    return Step(dict(snap.values), pending)
+    step = Step(dict(snap.values), pending)
+    if log is not None:
+        if proposed and pending is not None:
+            log.proposed(batch, note_path, pending, time.monotonic() - started)
+        elif answer is not None and pending is None:
+            log.decided(batch, note_path, step.values, outcome(step.values)[0])
+    return step

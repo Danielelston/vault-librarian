@@ -60,9 +60,13 @@ uv run librarian doctor              # checks the vault, conventions doc, Ollama
 ollama pull qwen3:8b && ollama pull nomic-embed-text
 uv run librarian survey > draft.md   # no conventions doc yet? draft one from your vault (see below)
 uv run librarian propose             # dry run: proposals for the Inbox, nothing written
-uv run librarian triage              # file Inbox notes with your approval
+uv run librarian tui                 # file Inbox notes with your approval, in a terminal UI
+uv run librarian triage              # the same at a line prompt (scriptable)
 uv run librarian undo                # reverse the last change
 ```
+
+To run it from any directory, install it as a tool: `uv tool install -e .` puts `librarian` and the
+short alias `vlib` on your PATH (`-e` keeps it tracking this checkout).
 
 All commands:
 
@@ -73,7 +77,8 @@ All commands:
 | `survey` | no | Print a draft conventions doc built from your folders, types and tags |
 | `list-inbox` | no | List notes waiting in `Inbox/` |
 | `propose [PATHS]` | no | Dry-run proposals for the Inbox or the given notes |
-| `triage [PATHS]` | **yes, with approval** | Propose, ask, apply. `--batch ID` resumes a paused batch |
+| `tui [PATHS]` | **yes, with approval** | Triage in a terminal UI. `--batch ID` resumes a paused batch |
+| `triage [PATHS]` | **yes, with approval** | Propose, ask, apply at a line prompt. `--batch ID` resumes a paused batch |
 | `undo` | yes | Reverse the last change (`--last N`, `--batch ID`) |
 | `history` | no | Applied and undone changes |
 | `index` | state only | Build or update the related-notes embedding index |
@@ -185,6 +190,33 @@ numbers of the suggested links to keep, or `-` for none. Project is a project sl
 `project` property. Under `Projects/` and `Areas/` the folder decides the project, so this part matters
 only elsewhere. For example, `Resources/Vault | todo | | - | -` files a note in `Resources/Vault` as a
 `todo`, with no links and no project.
+
+### Terminal UI
+
+`librarian tui` is the same triage in a terminal UI. Inbox notes are listed on the left, each marked with
+its state. The note on screen shows the proposed change above the note's own text.
+
+- **Answers are marked first, then submitted.** `a` approve, `r` reject and `s` skip mark the note and
+  move to the next one. Nothing is sent until you press **`ctrl+s`**, which submits every marked note.
+  Until then you can change your mind: the same key again unmarks, and another key replaces the mark.
+  Approve is greyed out while the proposal has errors. A marked note's icon shows your choice (`✓`, `✗`,
+  `–`), and the bottom of the list counts what is marked, what is done and what is still open.
+- **Rerun** (`ctrl+r`) forgets the note's proposal in this batch and asks the model again, re-reading
+  the note (useful after you change it). It works on any note not yet applied.
+
+- **Edit** (`e`) opens a form instead of the one-line edit. It is sent straight away, because an edit
+  writes nothing: the agent re-checks it and shows the new proposal, which you then mark. The folder field
+  completes as you type, and a list under it shows the folders at the level you have typed (`↓` to pick
+  from it). The form will not send a folder the agent would reject. Type is a list of your vault's
+  types, and related links are checkboxes. Existing tags are shown and always kept.
+- **The next note is proposed while you read this one**, so you usually don't wait for the model.
+  Proposing never writes; only an approve does. One note at a time is proposed ahead.
+- **Quit** (`q`) asks for a second `q` if notes are marked but not submitted. It waits for a step
+  already running, then pauses the batch and prints the
+  `librarian tui --batch ID` that resumes it. `triage --batch ID` resumes the same batch at the prompt.
+
+It runs local models only. The UI never writes: it sends your answers to the same approval graph as
+`triage`, so the safety rules above hold unchanged.
 
 ## Related notes
 
