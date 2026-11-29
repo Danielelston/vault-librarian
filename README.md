@@ -210,8 +210,8 @@ needs attention and never calls the model, so it opens at once (about 0.6 s on t
 
 - **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
   resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
-  `3` Index (stale notes, folders not yet indexed), `4` Audit (planned), `p` Parked. `0` (or `h`, `esc`)
-  returns home. The Index and Audit pages are placeholders for now.
+  `3` Index (notes new or changed since the last update, new folders), `4` Audit (planned), `p` Parked.
+  `0` (or `h`, `esc`) returns home. The Audit page is a placeholder for now.
 - **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
   proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
 - **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
@@ -275,6 +275,24 @@ the note came from and went, the frontmatter it changed (before → after) and t
   `librarian undo`: the frontmatter is restored and the appended links removed, body edits made since
   are kept, and a note whose frontmatter or links were edited since is left alone and reported. Undo
   waits while the Inbox page is applying a change.
+
+### Index page
+
+The Index page (`3`) shows how current the related-notes index is: notes current out of all filed
+notes, the embedding model, and when it was last updated. Below that it lists what is behind: notes new
+since the last update, notes changed since they were embedded, notes gone from the vault, and folders
+that appeared (or went) since the last update.
+
+- **`u`** updates the index with a progress bar, embedding only what changed. It is the same update as
+  `librarian index`. **`c`** cancels after the note being embedded; what was embedded is kept, and the
+  next update carries on. **`R`** rebuilds from scratch after asking.
+- **The folder tree** on the right is the folder list the agent is shown, with a note count for each
+  folder (subfolders included). The panel under it shows the folder's `type` hint (the mix of types the
+  agent sees for it), or the types below it when it holds none itself. **`/`** filters the tree.
+- The page writes only the index in `.librarian/`; notes are never changed.
+
+The Inbox page's top bar warns when the index is behind, since related-note suggestions would then miss
+notes. An Inbox session updates the index as it starts, so this mostly catches notes changed since.
 
 ### Notes made in place, and parking
 

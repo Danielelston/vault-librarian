@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from rich.text import Text
-from textual import on
+from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -129,6 +129,32 @@ def page_bar(current: str, detail: str = "") -> Text:
     if detail:
         out.append(f"    {detail}", "dim")
     return out
+
+
+class Lines(Static):
+    """Rows that are each cut to the widget's width, never wrapped, redrawn when it resizes."""
+
+    def __init__(self, id: str) -> None:
+        super().__init__("", id=id)
+        self.lines: list[Text] = []
+
+    def show(self, lines: list[Text]) -> None:
+        self.lines = lines
+        self.refresh(layout=True)
+
+    def render(self) -> Text:
+        width = max(20, self.content_size.width)
+        return Text("\n").join(one_line(line, width) for line in self.lines)
+
+    def on_resize(self) -> None:
+        self.refresh()
+
+
+def one_line(text: Text, width: int) -> Text:
+    """Cut to `width` with an ellipsis. Textual wraps long lines even when told not to."""
+    text = text.copy()
+    text.truncate(width, overflow="ellipsis")
+    return text
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -385,6 +411,7 @@ class InboxScreen(Screen):
         self.started = False
         self.shown = False  # composed and on screen at least once (is_mounted lags in on_mount)
         self.start_error: str | None = None
+        self.index_warning = ""  # shown in the bar; see check_index
 
     # ---- layout ------------------------------------------------------
 
@@ -402,7 +429,33 @@ class InboxScreen(Screen):
         yield Footer()
 
     def _bar(self) -> Text:
-        return page_bar("inbox", f"batch {self.batch} · {len(self.items)} note(s)")
+        bar = page_bar("inbox", f"batch {self.batch} · {len(self.items)} note(s)")
+        if self.index_warning:
+            bar.append(f"    ⚠ {self.index_warning} · 3 Index", "yellow")
+        return bar
+
+    @work(thread=True, exclusive=True, group="index-check")
+    def check_index(self) -> None:
+        """Warn in the bar when related-note suggestions would miss notes (the index is behind).
+        A session updates the index as it starts, so this mostly catches notes changed since."""
+        from vault_librarian.stats import index_stats  # stats reads triage, which this page uses
+
+        s = index_stats(self.vault)
+        if not s.exists:
+            warning = "no related-notes index"
+        elif s.stale or s.removed:
+            warning = f"index behind: {s.stale + s.removed} note(s) new, changed or gone"
+        else:
+            warning = ""
+        self.app.call_from_thread(self._index_checked, warning)
+
+    def _index_checked(self, warning: str) -> None:
+        self.index_warning = warning
+        if self.shown:
+            self.query_one("#bar", Static).update(self._bar())
+
+    def on_screen_resume(self) -> None:
+        self.check_index()
 
     def start(self, app: App) -> None:
         """Start the graph thread (index, checkpoints). Safe before the page is first shown:
@@ -441,6 +494,8 @@ class InboxScreen(Screen):
         self.ready = True
         self._show()
         self._schedule()
+        if self.shown:  # the session has just updated the index; anything still behind?
+            self.check_index()  # (a page prepared in the background checks when first shown)
 
     # ---- scheduling --------------------------------------------------
 

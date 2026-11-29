@@ -27,16 +27,20 @@ from textual.widgets.option_list import Option
 from vault_librarian import charts, intake, stats
 from vault_librarian.activity import ActivityLog
 from vault_librarian.history import HistoryPage
+from vault_librarian.index import Index
+from vault_librarian.index_page import IndexPage
 from vault_librarian.models import ModelStatus
 from vault_librarian.runner import Runner, Setup
 from vault_librarian.triage import discard, new_batch_id
 from vault_librarian.tui import (
     ConfirmScreen,
     InboxScreen,
+    Lines,
     Result,
     RunnerReady,
     Stepped,
     Stopped,
+    one_line,
     page_bar,
 )
 from vault_librarian.vault import CONVENTION_FILES, INBOX, Vault
@@ -53,6 +57,7 @@ class Context:
     checks: Callable[[], list[Any]] = list  # doctor checks; run off the UI thread
     models: Callable[[], ModelStatus] | None = None  # Ollama status; run off the UI thread
     intake: str = "strict"  # point of truth for notes made outside the Inbox
+    open_index: Callable[[], Index] | None = None  # the related-notes index, for the Index page
     now: Callable[[], datetime] = datetime.now
 
 
@@ -131,32 +136,6 @@ class Timeline(Static):
 
     def on_resize(self) -> None:
         self.refresh()
-
-
-class Lines(Static):
-    """Rows that are each cut to the widget's width, never wrapped, redrawn when it resizes."""
-
-    def __init__(self, id: str) -> None:
-        super().__init__("", id=id)
-        self.lines: list[Text] = []
-
-    def show(self, lines: list[Text]) -> None:
-        self.lines = lines
-        self.refresh(layout=True)
-
-    def render(self) -> Text:
-        width = max(20, self.content_size.width)
-        return Text("\n").join(one_line(line, width) for line in self.lines)
-
-    def on_resize(self) -> None:
-        self.refresh()
-
-
-def one_line(text: Text, width: int) -> Text:
-    """Cut to `width` with an ellipsis. Textual wraps long lines even when told not to."""
-    text = text.copy()
-    text.truncate(width, overflow="ellipsis")
-    return text
 
 
 ACTIVITY_MIN = 8  # rows the activity panel needs to be worth showing in a column
@@ -580,7 +559,7 @@ class HomeScreen(Screen):
         else:
             parts = [f"{idx.stale} notes new or changed"]
             if idx.new_folders:
-                parts.append(f"{len(idx.new_folders)} folders not indexed")
+                parts.append(f"{len(idx.new_folders)} new folder(s)")
             if idx.removed:
                 parts.append(f"{idx.removed} removed")
             q("#index-line", Static).update(Text("⚠ " + " · ".join(parts) + " since last update",
@@ -740,8 +719,6 @@ class PlannedPage(Screen):
 
 
 PLANNED = {
-    "index": "Index and folders are coming to this page: what is stale, new folders, and updating "
-             "with progress.\n\nFor now: `vlib index` brings the related-notes index up to date.",
     "audit": "Audit is coming to this page: types and tags of notes the librarian has not "
              "checked, against your conventions doc, fixed with approval and undo.",
 }
@@ -778,6 +755,8 @@ class LibrarianApp(App[Result | None]):
         self.add_mode("home", lambda: HomeScreen(self.ctx))
         self.add_mode("history", lambda: HistoryPage(self.ctx.vault, self.ctx.now,
                                                     busy=self.applying))
+        self.add_mode("index", lambda: IndexPage(self.ctx.vault, self.ctx.open_index,
+                                                self.ctx.now))
         for name, text in PLANNED.items():
             self.add_mode(name, lambda name=name, text=text: PlannedPage(name, text))
         if self.first == "inbox":
