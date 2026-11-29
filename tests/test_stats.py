@@ -178,3 +178,25 @@ def test_activity_newest_first_and_each_approve_once(vault):
     assert [(e.kind, e.name) for e in events] == [
         ("undone", "a"), ("edited", "a"), ("proposed", "a"), ("arrived", "a"), ("applied", "z")]
     assert events[0].detail == "Inbox" and events[2].detail == "Areas/Homelab  (0.90, 6s)"
+
+
+def test_corrections_pair_proposals_with_what_the_human_chose(vault):
+    log = ActivityLog.for_vault(vault)
+    rows = []
+    for i, (proposed, decision, edited, final) in enumerate([
+        ("Resources/Ideas", "approve", True, "Areas/Career"),
+        ("Resources/Ideas", "approve", True, "Areas/Career"),
+        ("Projects/hades", "approve", True, "Projects/hades"),  # other fields edited
+        ("Projects/hades", "reject", False, "Projects/hades"),
+        ("Areas/Homelab", "approve", False, "Areas/Homelab"),  # taken as proposed: not shown
+    ]):
+        rows.append({"event": "proposed", "batch": "b", "path": f"n{i}", "folder": proposed,
+                     "time": iso(NOW)})
+        rows.append({"event": "decided", "batch": "b", "path": f"n{i}", "decision": decision,
+                     "edited": edited, "folder": final, "time": iso(NOW)})
+    write(log, DECISIONS, rows)
+    assert stats.corrections(log) == [
+        ("Resources/Ideas", "Areas/Career", 2),
+        ("Projects/hades", stats.KEPT, 1),
+        ("Projects/hades", stats.REJECTED, 1),
+    ]

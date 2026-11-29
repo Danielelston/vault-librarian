@@ -129,7 +129,7 @@ def history_stats(vault: Vault, now: datetime, recent: int = 5) -> HistoryStats:
         last=max(times, default=None),
         undone=len(undone),
         recent=list(reversed(live))[:recent],
-        where=where.most_common(6),
+        where=where.most_common(20),
     )
 
 
@@ -188,6 +188,31 @@ def decision_stats(
         seconds=[float(r.get("seconds") or 0) for r in proposed[-last:]],
         model=proposed[-1].get("model") if proposed else None,
     )
+
+
+KEPT = "(kept folder)"
+REJECTED = "(rejected)"
+
+
+def corrections(log: ActivityLog) -> list[tuple[str, str, int]]:
+    """Where the human disagreed with the agent: (proposed folder, final folder, times), most
+    frequent first. An edit that kept the folder counts as KEPT, a rejection as REJECTED."""
+    proposed: dict[tuple[str, str], str] = {}
+    pairs: Counter = Counter()
+    for r in log.records(DECISIONS):
+        key = (r.get("batch", ""), r.get("path", ""))
+        if r.get("event") == "proposed":
+            proposed[key] = r.get("folder") or "?"
+            continue
+        was = proposed.get(key)
+        if was is None:
+            continue
+        if r.get("decision") == "reject":
+            pairs[(was, REJECTED)] += 1
+        elif r.get("decision") == "approve" and r.get("edited"):
+            final = r.get("folder") or "?"
+            pairs[(was, KEPT if final == was else final)] += 1
+    return [(a, b, n) for (a, b), n in pairs.most_common()]
 
 
 # ---- paused batches (checkpoints) ------------------------------------------------------
@@ -305,6 +330,14 @@ class EvalRun:
     cloud: bool
 
 
+def best_eval(dirs: Iterable[Path]) -> dict[str, int]:
+    """The best exact-folder % per model across every saved v1 run."""
+    best: dict[str, int] = {}
+    for r in eval_runs(dirs, last=0):
+        best[r.model] = max(best.get(r.model, 0), r.folder)
+    return best
+
+
 def eval_runs(dirs: Iterable[Path], last: int = 6) -> list[EvalRun]:
     """Saved `eval` results (v1 only), oldest first. The same file in two places counts once."""
     seen, runs = set(), []
@@ -330,7 +363,7 @@ def eval_runs(dirs: Iterable[Path], last: int = 6) -> list[EvalRun]:
                 )
             )
     runs.sort(key=lambda r: r.date)
-    return runs[-last:]
+    return runs[-last:] if last else runs
 
 
 # ---- activity timeline -------------------------------------------------------------

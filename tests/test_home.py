@@ -255,15 +255,37 @@ def test_enter_on_a_waiting_note_opens_it_in_the_inbox(vault):
     drive(app, open_note, size=(150, 66))
 
 
-def test_tall_medium_screen_shows_every_chart_and_the_timeline(vault):
+@pytest.mark.parametrize("size", [(150, 66), (150, 48), (150, 40)])
+def test_height_never_hides_a_panel(vault, size):
+    # Crossing the height breakpoint used to hide the timeline and three charts.
     app = home_app(vault, fake())
 
     async def look(pilot):
         await loaded(pilot, app)
         screen = app.screen
-        assert screen.has_class("-medium") and screen.has_class("-tall")
-        for selector in ("#col2", "#activity", "#calibration"):
+        assert screen.has_class("-medium")
+        for selector in ("#col2", "#activity", "#calibration", "#corrections", "#models"):
             assert screen.query_one(selector).styles.display == "block", selector
+        assert screen.query_one("#activity").size.height >= 5
         assert "arrived" in text(app, "#timeline")
 
-    drive(app, look, size=(150, 66))
+    drive(app, look, size=size)
+
+
+def test_model_panel_and_corrections_on_a_large_tall_screen(vault):
+    from vault_librarian.models import Installed, Loaded, ModelStatus
+
+    status = ModelStatus([Loaded("qwen3:8b", 7.4, None)],
+                         [Installed("qwen3:8b", 5.2, "8B", "fits", 78, True)])
+    app = home_app(vault, fake())
+    app.ctx.models = lambda: status
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        await until(pilot, lambda: "loaded" in text(app, "#models"))
+        assert "✓ fits" in text(app, "#models")
+        assert "no corrections yet" in text(app, "#corrections")
+        panel = app.screen.query_one("#corrections-panel")
+        assert panel.size.height > 10  # fills the spare height of the middle column
+
+    drive(app, look, size=(200, 66))

@@ -211,6 +211,10 @@ needs attention and never calls the model, so it opens at once:
   `enter` opens one in the Inbox), an **activity** panel fills the rest of the column with what happened,
   newest first (arrived, proposed, approved, edited, rejected, undone), and medium-width terminals stack
   every chart instead of hiding some.
+- **Corrections** (where you disagreed with the agent: proposed folder → where the note went, or
+  rejected, most frequent first) and a **models** panel: what Ollama has loaded now, and each installed
+  chat model with its size, whether it fits your GPU (an estimate from its size plus the context) and its
+  best eval score. Lists show more rows on taller terminals.
 - **Health** along the bottom: the model, conventions doc, private folders and free GPU memory, plus any
   other `doctor` check that is failing.
 

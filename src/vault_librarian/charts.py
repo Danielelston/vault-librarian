@@ -22,11 +22,14 @@ def hbars(
     style: str = "cyan",
     suffix=None,
     fit: int | None = None,
+    limit: int | None = None,
 ) -> Text:
     """One labelled bar per row, scaled to the largest. `suffix(row)` adds text after the bar.
-    With `fit`, `width` is ignored and the bars fill a line of `fit` characters."""
+    With `fit`, `width` is ignored and the bars fill a line of `fit` characters. `limit` keeps the
+    first rows only."""
     if not rows:
         return Text("no data yet", style="dim")
+    rows = rows[:limit] if limit else rows
     top = max(row[1] for row in rows)
     label_w = max(len(row[0]) for row in rows)
     if fit is not None:

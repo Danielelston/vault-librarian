@@ -382,6 +382,7 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         log=ActivityLog.for_vault(vault, model=s.chat_model),
         eval_dirs=[eval_dir(vault)],
         checks=lambda: run_checks(Settings()),
+        models=_model_status(s, vault),
     )
     app = LibrarianApp(ctx, start=start, batch=batch, targets=targets)
     app_ref.append(app)
@@ -396,6 +397,20 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
                    f"{result.batch} (or open vlib and press 1)")
     _summary(counts, result.batch)
+
+
+def _model_status(s: Settings, vault: Vault):
+    """For home's model panel: Ollama's loaded and installed models. The GPU is detected once."""
+    from functools import cache
+
+    from vault_librarian.hardware import detect_gpus
+    from vault_librarian.models import model_status
+    from vault_librarian.stats import best_eval
+
+    gpus = cache(detect_gpus)
+    return lambda: model_status(
+        s.ollama_url, s.chat_model, s.ollama_num_ctx, gpus(), best_eval([eval_dir(vault)])
+    )
 
 
 def eval_dir(vault: Vault) -> Path:

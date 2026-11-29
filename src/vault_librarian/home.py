@@ -26,6 +26,7 @@ from textual.widgets.option_list import Option
 
 from vault_librarian import charts, stats
 from vault_librarian.activity import ActivityLog
+from vault_librarian.models import ModelStatus
 from vault_librarian.runner import Runner, Setup
 from vault_librarian.triage import discard, new_batch_id
 from vault_librarian.tui import InboxScreen, Result, RunnerReady, Stepped, Stopped, page_bar
@@ -41,6 +42,7 @@ class Context:
     log: ActivityLog
     eval_dirs: list[Path] = field(default_factory=list)
     checks: Callable[[], list[Any]] = list  # doctor checks; run off the UI thread
+    models: Callable[[], ModelStatus] | None = None  # Ollama status; run off the UI thread
     now: Callable[[], datetime] = datetime.now
 
 
@@ -48,21 +50,31 @@ class Context:
 
 
 class Chart(Static):
-    """A chart drawn at the width it is given, and redrawn when that changes. Never wraps."""
+    """A chart drawn at the width it is given, and redrawn when that changes. Never wraps.
 
-    def __init__(self, id: str) -> None:
+    `draw(width, rows)` gets how many list rows to show: `short` / `tall` by terminal height, or,
+    with `fill`, as many as the widget has room for when the layout gives it the spare height."""
+
+    def __init__(self, id: str, short: int = 6, tall: int = 12, fill: bool = False) -> None:
         super().__init__("", id=id)
-        self.draw: Callable[[int], Text] | None = None
+        self.draw: Callable[[int, int], Text] | None = None
+        self.short, self.tall, self.fill = short, tall, fill
 
-    def plot(self, draw: Callable[[int], Text]) -> None:
+    def plot(self, draw: Callable[[int, int], Text]) -> None:
         self.draw = draw
         self.refresh(layout=True)
+
+    def rows(self) -> int:
+        tall = self.screen.has_class("-tall")
+        if self.fill and tall and self.screen.has_class("-large"):
+            return max(self.short, self.content_size.height)
+        return self.tall if tall else self.short
 
     def render(self) -> Text:
         if self.draw is None:
             return Text("")
         width = max(20, self.content_size.width)
-        return charts.cropped(self.draw(width), width)
+        return charts.cropped(self.draw(width, self.rows()), width)
 
     def on_resize(self) -> None:
         self.refresh()
@@ -187,6 +199,40 @@ def _days(days: float) -> str:
     return f"{int(days)}d" if days < 60 else f"{int(days // 30)}mo"
 
 
+FIT = {"fits": ("✓ fits", "green"), "tight": ("~ tight", "yellow"), "no": ("✗ too big", "red"),
+       "?": ("? no GPU", "dim")}
+
+
+def model_lines(status: ModelStatus, now: datetime) -> Text:
+    """Loaded now, then the installed chat models: size, whether it fits the GPU, best eval."""
+    if status.error:
+        return Text(f"Ollama not reachable ({status.error})", style="red")
+    out = Text()
+    if status.loaded:
+        for m in status.loaded:
+            left = ""
+            if m.expires:
+                mins = int((m.expires - now).total_seconds() // 60)
+                left = f" · unloads in {mins}m" if mins >= 0 else ""
+            out.append("loaded  ", "dim").append(m.name, "bold green").append(
+                f"  {m.vram_gb:g} GB VRAM{left}\n", "dim")
+    else:
+        out.append("nothing loaded (the first proposal loads the model)\n", "dim")
+    if not status.installed:
+        return out.append("no chat models installed: ollama pull qwen3:8b", "yellow")
+    width = max(len(m.name) for m in status.installed)
+    out.append(f"{'installed':<{width + 2}}{'size':>7}  {'gpu':<9}  best eval\n", "dim")
+    for m in status.installed:
+        label, style = FIT[m.fit]
+        out.append("▸ " if m.current else "  ", "bold yellow")
+        out.append(f"{m.name:<{width}}", "bold" if m.current else "")
+        out.append(f"{m.size_gb:>6g}G  ", "dim").append(f"{label:<9}", style)
+        out.append(f"  {m.best_eval}%" if m.best_eval is not None else "  –", "")
+        out.append("\n")
+    out.append("▸ in use · fit estimated from size + context", "dim")
+    return out
+
+
 class ConfirmScreen(ModalScreen[bool]):
     """Yes or no, with what will happen spelled out."""
 
@@ -228,10 +274,10 @@ class HomeScreen(Screen):
     HomeScreen #left { width: 1fr; }
     HomeScreen.-medium #left { width: 58; }
     HomeScreen.-large #left { width: 62; }
-    HomeScreen #cards { height: 1fr; padding: 0 1; }
-    HomeScreen.-tall #cards { height: auto; max-height: 75%; }
-    HomeScreen #activity { display: none; }
-    HomeScreen.-tall #activity { display: block; height: 1fr; min-height: 6; margin: 0 1; }
+    /* Height never hides a panel: the cards take what they need (scrolling past 80%), activity
+       takes the rest, and the chart column scrolls if it runs out of room. */
+    HomeScreen #cards { height: auto; max-height: 80%; padding: 0 1; }
+    HomeScreen #activity { height: 1fr; min-height: 5; margin: 0 1; }
     HomeScreen #timeline { height: 1fr; }
     HomeScreen #charts { display: none; width: 1fr; height: 1fr; overflow-y: auto; }
     HomeScreen.-medium #charts { display: block; layout: vertical; }
@@ -240,11 +286,12 @@ class HomeScreen(Screen):
     HomeScreen.-medium #col1, HomeScreen.-large #col1, HomeScreen.-large #col2 { display: block; }
     HomeScreen .wide-only { display: none; }
     HomeScreen.-large .wide-only { display: block; }
-    HomeScreen.-large .medium-only { display: none; }
-    /* tall and medium-wide: room for every chart, stacked, instead of hiding three */
-    HomeScreen.-medium.-tall #col2, HomeScreen.-medium.-tall .wide-only { display: block; }
-    HomeScreen.-medium.-tall .medium-only { display: none; }
+    /* medium width: every chart, stacked in one column that scrolls when short */
+    HomeScreen.-medium #col2, HomeScreen.-medium .wide-only { display: block; }
     HomeScreen #inbox-list { height: auto; max-height: 4; border: none; padding: 0; }
+    HomeScreen.-large.-tall #col1 { height: 1fr; }
+    HomeScreen.-large.-tall #corrections-panel { height: 1fr; min-height: 6; }
+    HomeScreen.-large.-tall #corrections { height: 1fr; }
     HomeScreen.-tall #inbox-list { max-height: 12; }
     HomeScreen .card { height: auto; border: round $panel-lighten-2; padding: 0 1; }
     HomeScreen .card.warn { border: round $warning; }
@@ -306,18 +353,23 @@ class HomeScreen(Screen):
                 with Vertical(id="col1", classes="col"):
                     yield panel("agent trust, per week", Chart(id="trust"))
                     yield panel("where filed notes went · 30 days", Chart(id="where"))
-                    yield panel("eval · exact folder", Chart(id="eval-bars"), cls="medium-only")
                     yield panel("confidence vs reality", Chart(id="calibration"), cls="wide-only")
+                    yield panel("corrections · proposed → final", Chart(id="corrections",
+                                                                         fill=True),
+                                id="corrections-panel")
                 with Vertical(id="col2", classes="col"):
                     yield panel("eval · exact folder", Chart(id="eval-cols"))
                     yield panel("proposal time", Static(id="latency-line"),
                                 Sparkline([], id="latency", classes="lat"))
+                    yield panel("models", Static(id="models"))
         yield Static(Text("health: checking…", style="dim"), id="health")
         yield Footer()
 
     def on_mount(self) -> None:
         self.load()
         self.check_health()
+        self.check_models()
+        self.set_interval(15, self.check_models)  # what Ollama has loaded changes as you work
 
     def on_screen_resume(self) -> None:
         self.load()  # back from a page: counts may have changed
@@ -325,6 +377,20 @@ class HomeScreen(Screen):
     def action_reload(self) -> None:
         self.load()
         self.check_health()
+        self.check_models()
+
+    @work(thread=True, exclusive=True, group="models")
+    def check_models(self) -> None:
+        if self.ctx.models is None:
+            return
+        try:
+            status = self.ctx.models()
+        except Exception as exc:  # a hint, never a crash
+            status = ModelStatus(error=f"{type(exc).__name__}")
+        self.app.call_from_thread(self.show_models, status)
+
+    def show_models(self, status: ModelStatus) -> None:
+        self.query_one("#models", Static).update(model_lines(status, self.ctx.now()))
 
     # ---- data, read off the UI thread ----------------------------------
 
@@ -339,6 +405,7 @@ class HomeScreen(Screen):
             "index": stats.index_stats(ctx.vault),
             "evals": stats.eval_runs(ctx.eval_dirs),
             "activity": stats.activity(ctx.vault, ctx.log),
+            "corrections": stats.corrections(ctx.log),
         }
         self.app.call_from_thread(self.show, data, now)
 
@@ -426,10 +493,24 @@ class HomeScreen(Screen):
         ])
         options.display = bool(self.batches)
 
-        q("#trust", Chart).plot(lambda w: charts.stacked(dec.weeks, 0, fit=w))
-        q("#where", Chart).plot(lambda w: charts.hbars(hist.where, 0, fit=w))
+        q("#trust", Chart).plot(lambda w, rows: charts.stacked(dec.weeks, 0, fit=w))
+        q("#where", Chart).plot(lambda w, rows: charts.hbars(hist.where, 0, fit=w, limit=rows))
+        fixes = d["corrections"]
 
-        def calibration(w: int) -> Text:
+        def corrections(w: int, rows: int) -> Text:
+            if not fixes:
+                return Text("no corrections yet: edits and rejections show here", style="dim")
+            lines = [Text.assemble((f"×{n:<3}", "bold"), (was, "yellow"), (" → ", "dim"),
+                                   (now_, "red" if now_ == stats.REJECTED else "green"))
+                     for was, now_, n in fixes[:rows]]
+            more = len(fixes) - rows
+            if more > 0:
+                lines.append(Text(f"… {more} more", style="dim"))
+            return Text("\n").join(lines)
+
+        q("#corrections", Chart).plot(corrections)
+
+        def calibration(w: int, rows: int) -> Text:
             if not dec.calibration:
                 return Text("no decisions logged yet", style="dim")
             return charts.hbars(dec.calibration, 0, "green", fit=w,
@@ -439,18 +520,8 @@ class HomeScreen(Screen):
         q("#calibration", Chart).plot(calibration)
         evals = d["evals"]
 
-        def eval_bars(w: int) -> Text:
-            if not evals:
-                return Text("no eval runs found", style="dim")
-            rows = [(f"{r.date[4:6]}-{r.date[6:]} {r.model}{'*' if r.cloud else ''}", r.folder)
-                    for r in evals]
-            out = charts.hbars(rows, 0, fit=w, suffix=lambda row: f" {row[1]}%")
-            return out.append("\n* cloud backend, parked" if any(r.cloud for r in evals) else "",
-                              "dim")
-
-        q("#eval-bars", Chart).plot(eval_bars)
         cols = [(r.model, f"{r.date[4:6]}-{r.date[6:]}", r.folder, r.cloud) for r in evals]
-        q("#eval-cols", Chart).plot(lambda w: charts.columns(cols, fit=w))
+        q("#eval-cols", Chart).plot(lambda w, rows: charts.columns(cols, fit=w))
         if dec.seconds:
             med = sorted(dec.seconds)[len(dec.seconds) // 2]
             q("#latency-line", Static).update(Text.assemble(
