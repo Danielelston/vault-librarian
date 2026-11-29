@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import ExitStack
+from datetime import datetime
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -289,3 +290,63 @@ def test_model_panel_and_corrections_on_a_large_tall_screen(vault):
         assert panel.size.height > 10  # fills the spare height of the middle column
 
     drive(app, look, size=(200, 66))
+
+
+def test_park_from_the_inbox_and_unpark_from_home(vault):
+    from vault_librarian import intake
+
+    before = snapshot(vault)
+    app = home_app(vault, fake(GOOD, GOOD, GOOD))
+
+    async def park_then_unpark(pilot):
+        await loaded(pilot, app)
+        await pilot.press("1")
+        await until(pilot, lambda: app.inbox.items[0].state == "ready")
+        first = app.inbox.items[0].path
+        await pilot.press("p")
+        assert app.inbox.items[0].staged == "park"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: app.inbox.items[0].state == "skipped")
+        assert first in intake.parked(vault, datetime.now())
+        await pilot.press("0")
+        await until(pilot, lambda: "1 parked" in text(app, "#parked-line"))
+        assert "2 waiting" in text(app, "#inbox-line")  # parked notes are not waiting
+        await pilot.press("p", "enter")
+        await until(pilot, lambda: "none parked" in text(app, "#parked-line"))
+        assert first not in intake.parked(vault, datetime.now())
+
+    drive(app, park_then_unpark, size=(150, 66))
+    assert snapshot(vault) == before  # parking never touches the vault
+
+
+def test_a_note_made_in_place_shows_on_home_and_joins_the_inbox(vault):
+    from vault_librarian.ledger import Ledger
+
+    Ledger.for_vault(vault).scan()  # the ledger already existed
+    made = "Projects/alpha/Design/Alpha retro.md"
+    (vault.root / made).write_text("# Alpha retro\nWhat went well.\n")
+    app = home_app(vault, fake(GOOD, GOOD, GOOD, GOOD))
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        assert "1 made in place" in text(app, "#inbox-line")
+        await pilot.press("1")
+        await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        item = next(it for it in app.inbox.items if it.path == made)
+        assert item.in_place and "in Projects/alpha/Design" in app.inbox._row(item).plain
+
+    drive(app, look, size=(150, 66))
+
+
+def test_charts_refit_their_height_after_a_resize(vault):
+    app = home_app(vault, fake())
+
+    async def resize(pilot):
+        await loaded(pilot, app)
+        await pilot.resize_terminal(200, 50)
+        await pilot.pause(0.3)
+        trust = app.screen.query_one("#trust")
+        lines = len(trust.render().plain.splitlines())
+        assert trust.size.height == lines  # no blank rows left from the narrow first measure
+
+    drive(app, resize, size=(112, 50))

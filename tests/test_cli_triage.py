@@ -100,3 +100,15 @@ def test_undo_asks_first_and_does_nothing_if_declined(vault, monkeypatch):
 
 def test_undo_with_nothing_logged(vault):
     assert "Nothing to undo." in runner.invoke(app, ["undo", "--yes"]).output
+
+
+def test_triage_leaves_parked_notes_out(vault, monkeypatch):
+    from datetime import datetime
+
+    from vault_librarian import intake
+
+    intake.park(vault, NOTE, datetime.now())
+    use_model(monkeypatch, GOOD)
+    r = triage("--batch", "tp", input="q\n")
+    assert r.exit_code == 0, r.output
+    assert NOTE not in r.output and "(2 note(s))" in r.output  # 3 in the Inbox, 1 parked

@@ -24,13 +24,13 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Label, OptionList, Sparkline, Static
 from textual.widgets.option_list import Option
 
-from vault_librarian import charts, stats
+from vault_librarian import charts, intake, stats
 from vault_librarian.activity import ActivityLog
 from vault_librarian.models import ModelStatus
 from vault_librarian.runner import Runner, Setup
 from vault_librarian.triage import discard, new_batch_id
 from vault_librarian.tui import InboxScreen, Result, RunnerReady, Stepped, Stopped, page_bar
-from vault_librarian.vault import CONVENTION_FILES, Vault
+from vault_librarian.vault import CONVENTION_FILES, INBOX, Vault
 
 
 @dataclass
@@ -43,6 +43,7 @@ class Context:
     eval_dirs: list[Path] = field(default_factory=list)
     checks: Callable[[], list[Any]] = list  # doctor checks; run off the UI thread
     models: Callable[[], ModelStatus] | None = None  # Ollama status; run off the UI thread
+    intake: str = "strict"  # point of truth for notes made outside the Inbox
     now: Callable[[], datetime] = datetime.now
 
 
@@ -76,8 +77,12 @@ class Chart(Static):
         width = max(20, self.content_size.width)
         return charts.cropped(self.draw(width, self.rows()), width)
 
-    def on_resize(self) -> None:
-        self.refresh()
+    def on_resize(self, event) -> None:
+        # The height was measured at the old width (a narrow first measure wraps the legend):
+        # measure again when the width changes, not just repaint.
+        if event.size.width != getattr(self, "_drawn_width", None):
+            self._drawn_width = event.size.width
+            self.refresh(layout=True)
 
 
 EVENT_MARK = {
@@ -289,6 +294,7 @@ class HomeScreen(Screen):
     /* medium width: every chart, stacked in one column that scrolls when short */
     HomeScreen.-medium #col2, HomeScreen.-medium .wide-only { display: block; }
     HomeScreen #inbox-list { height: auto; max-height: 4; border: none; padding: 0; }
+    HomeScreen #parked { height: auto; max-height: 5; border: none; padding: 0; }
     HomeScreen.-large.-tall #col1 { height: 1fr; }
     HomeScreen.-large.-tall #corrections-panel { height: 1fr; min-height: 6; }
     HomeScreen.-large.-tall #corrections { height: 1fr; }
@@ -304,8 +310,9 @@ class HomeScreen(Screen):
     HomeScreen #batches { height: auto; max-height: 6; border: none; padding: 0; }
     """
     BINDINGS = [
-        Binding("i", "inbox_list", "Inbox notes"),
-        Binding("b", "batches", "Batches"),
+        Binding("i", "inbox_list", "Inbox notes", show=False),
+        Binding("p", "parked", "Parked", show=False),
+        Binding("b", "batches", "Batches", show=False),
         Binding("u", "undo_last", "Undo last"),
         Binding("r", "reload", "Refresh"),
     ]
@@ -314,6 +321,7 @@ class HomeScreen(Screen):
         super().__init__()
         self.ctx = ctx
         self.batches: list[stats.Batch] = []
+        self.parked: dict[str, dict[str, Any]] = {}
         self.history: stats.HistoryStats | None = None
 
     def compose(self) -> ComposeResult:
@@ -345,6 +353,8 @@ class HomeScreen(Screen):
                     yield card("4", "Audit", Static(Text(
                         "planned: review types and tags of notes the librarian has not checked",
                         style="dim")))
+                    yield card("p", "Parked", Static(id="parked-line"), OptionList(id="parked"),
+                               Static(Text("↑↓ choose · enter unpark", style="dim")))
                     yield card("b", "Paused batches", Static(id="batches-line"),
                                OptionList(id="batches"),
                                Static(Text("↑↓ choose · enter resume · x discard", style="dim")))
@@ -397,8 +407,13 @@ class HomeScreen(Screen):
     @work(thread=True, exclusive=True, group="load")
     def load(self) -> None:
         ctx, now = self.ctx, self.ctx.now()
+        # Find notes made in place and note arrivals first, so the timeline shows them at once.
+        made_here = intake.in_place(ctx.vault, ctx.intake)
+        parked = intake.parked(ctx.vault, now)
+        ctx.log.track_inbox(ctx.vault, [n.path for n in ctx.vault.inbox()] + made_here)
         data = {
-            "inbox": stats.inbox_stats(ctx.vault, ctx.log, now),
+            "inbox": stats.inbox_stats(ctx.vault, ctx.log, now, parked, made_here),
+            "parked": parked,
             "history": stats.history_stats(ctx.vault, now),
             "decisions": stats.decision_stats(ctx.log, now),
             "batches": stats.paused_batches(ctx.vault),
@@ -431,6 +446,10 @@ class HomeScreen(Screen):
 
         paused = sum(len(b.paused) for b in self.batches)
         line = Text.assemble((str(inbox.waiting), "bold"), " waiting")
+        if inbox.in_place:
+            line.append(" · ").append(str(inbox.in_place), "bold").append(" made in place")
+        if inbox.parked:
+            line.append(" · ").append(str(inbox.parked), "bold").append(" parked")
         if self.batches:
             line.append(f" · resumes batch {self.batches[0].id} ({len(self.batches[0].paused)} "
                         "paused)", "dim")
@@ -439,13 +458,26 @@ class HomeScreen(Screen):
         waiting.clear_options()
         room = max(20, q("#left").size.width - 8)  # the card's border, padding and scrollbar
         waiting.add_options([
-            Option(one_line(Text.assemble((f"{_days(w.days):>4}  ", "dim"), (w.title, "bold"),
-                                          (f"  {w.snippet}" if w.snippet else "", "dim")), room),
-                   id=w.path)
+            Option(one_line(Text.assemble(
+                (f"{_days(w.days):>4}  ", "dim"), (w.title, "bold"),
+                (f"  in {w.path.rsplit('/', 1)[0]}" if w.in_place else "", "cyan"),
+                (f"  {w.snippet}" if w.snippet else "", "dim")), room), id=w.path)
             for w in inbox.notes
         ])
         waiting.display = bool(inbox.notes)
         q("#timeline", Timeline).show_events(d["activity"], now)
+        self.parked = d["parked"]
+        q("#parked-line", Static).update(
+            Text.assemble((str(len(self.parked)), "bold"), " parked · back when edited or the "
+                          "snooze ends") if self.parked else Text("none parked", style="dim"))
+        parked_list = q("#parked", OptionList)
+        parked_list.clear_options()
+        parked_list.add_options([
+            Option(one_line(Text.assemble((rel.rsplit("/", 1)[-1].removesuffix(".md"), "bold"),
+                                          (f"  until {r['until'][:10]}", "dim")), room), id=rel)
+            for rel, r in self.parked.items()
+        ])
+        parked_list.display = bool(self.parked)
         q("#arrived", Sparkline).data = inbox.arrived
         q("#ages", Static).update(Text("waiting for\n", style="dim").append_text(
             charts.hbars(inbox.ages, 18, "yellow")) if inbox.waiting else Text(""))
@@ -542,6 +574,18 @@ class HomeScreen(Screen):
     @on(OptionList.OptionSelected, "#inbox-list")
     def _open_note(self, event: OptionList.OptionSelected) -> None:
         self.app.open_inbox(focus=event.option.id)
+
+    def action_parked(self) -> None:
+        options = self.query_one("#parked", OptionList)
+        if options.option_count:
+            options.focus()
+            options.highlighted = 0
+
+    @on(OptionList.OptionSelected, "#parked")
+    def _unpark(self, event: OptionList.OptionSelected) -> None:
+        intake.unpark(self.ctx.vault, event.option.id)
+        self.notify(f"unparked {event.option.id}: it joins the next batch")
+        self.load()
 
     def action_batches(self) -> None:
         if self.batches:
@@ -671,10 +715,17 @@ class LibrarianApp(App[Result | None]):
         paused = stats.paused_batches(self.ctx.vault)
         return paused[0].id if paused else new_batch_id()
 
-    def _targets(self, batch: str) -> list[str]:
-        inbox = [n.path for n in self.ctx.vault.inbox()]
-        paused = next((b.paused for b in stats.paused_batches(self.ctx.vault) if b.id == batch), [])
-        return inbox + [p for p in paused if p not in inbox and (self.ctx.vault.root / p).is_file()]
+    def _targets(self, batch: str) -> tuple[list[str], set[str]]:
+        """The batch's notes: the Inbox (parked ones left out), notes paused in this batch, and
+        notes made in place. Returns them and which were made in place."""
+        vault = self.ctx.vault
+        parked = intake.parked(vault, self.ctx.now())
+        inbox = [n.path for n in vault.inbox() if n.path not in parked]
+        paused = next((b.paused for b in stats.paused_batches(vault) if b.id == batch), [])
+        made_here = intake.in_place(vault, self.ctx.intake)
+        out = inbox + [p for p in paused if p not in inbox and (vault.root / p).is_file()]
+        out += [p for p in made_here if p not in out]
+        return out, {p for p in out if not p.startswith(f"{INBOX}/")}
 
     def _session(self, batch: str | None, targets: list[str] | None) -> InboxScreen:
         """The Inbox page for `batch` (default: the newest paused batch, else a new one)."""
@@ -683,8 +734,12 @@ class LibrarianApp(App[Result | None]):
             return self.inbox
         self.forget_inbox()
         self.ctx.log.track_inbox(self.ctx.vault, [n.path for n in self.ctx.vault.inbox()])
-        page = InboxScreen(self.ctx.vault, targets or self._targets(batch), batch,
-                           self.ctx.setup(), log=self.ctx.log)
+        if targets is None:
+            targets, here = self._targets(batch)
+        else:
+            here = set()
+        page = InboxScreen(self.ctx.vault, targets, batch, self.ctx.setup(), log=self.ctx.log,
+                           in_place=here)
         self.inbox = page
         self.add_mode("inbox", lambda: page)
         return page

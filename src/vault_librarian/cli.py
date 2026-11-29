@@ -85,6 +85,7 @@ def config() -> None:
     typer.echo(f"ollama_url: {s.ollama_url}")
     typer.echo(f"private:    {', '.join(s.private_folders) or '(none)'}")
     typer.echo(f"excludes:   {', '.join(s.excludes)}")
+    typer.echo(f"intake:     {s.intake}")
 
 
 @app.command()
@@ -263,7 +264,10 @@ def triage(
     provider: Provider = None,
     yes: Yes = False,
 ) -> None:
-    """File notes with your approval: propose, show the change, apply only what you approve."""
+    """File notes with your approval: propose, show the change, apply only what you approve.
+
+    Parked notes are left out unless named. Notes made outside the Inbox are reviewed in the TUI.
+    """
     from vault_librarian.graph import build_graph
     from vault_librarian.triage import (
         advance,
@@ -275,7 +279,15 @@ def triage(
 
     s = _settings(provider)
     vault = _vault(s)
-    targets = list(paths or [n.path for n in vault.inbox()])
+    if paths:
+        targets = list(paths)
+    else:
+        from datetime import datetime
+
+        from vault_librarian.intake import parked
+
+        skip = parked(vault, datetime.now())
+        targets = [n.path for n in vault.inbox() if n.path not in skip]
     if not targets:
         typer.echo("Nothing to triage: the Inbox is empty.")
         return
@@ -383,6 +395,7 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         eval_dirs=[eval_dir(vault)],
         checks=lambda: run_checks(Settings()),
         models=_model_status(s, vault),
+        intake=s.intake,
     )
     app = LibrarianApp(ctx, start=start, batch=batch, targets=targets)
     app_ref.append(app)

@@ -54,14 +54,17 @@ class Waiting:
     title: str
     days: float  # since the file last changed
     snippet: str  # the first line of text that is not the title
+    in_place: bool = False  # made outside the Inbox, found by the ledger scan
 
 
 @dataclass
 class InboxStats:
-    waiting: int
+    waiting: int  # Inbox notes, parked ones left out
     ages: list[tuple[str, int]]  # (bucket, notes)
     arrived: list[int]  # per day, last DAYS days
-    notes: list[Waiting] = field(default_factory=list)  # oldest first
+    notes: list[Waiting] = field(default_factory=list)  # oldest first, in-place notes included
+    in_place: int = 0
+    parked: int = 0
 
 
 def _snippet(body: str, title: str) -> str:
@@ -72,14 +75,25 @@ def _snippet(body: str, title: str) -> str:
     return ""
 
 
-def inbox_stats(vault: Vault, log: ActivityLog, now: datetime) -> InboxStats:
-    inbox = vault.inbox()
-    notes = [vault.resolve(n.path) for n in inbox]
+def inbox_stats(
+    vault: Vault,
+    log: ActivityLog,
+    now: datetime,
+    parked: Iterable[str] = (),
+    in_place: Iterable[str] = (),
+) -> InboxStats:
+    parked = set(parked)
+    inbox = [n for n in vault.inbox() if n.path not in parked]
+    made_here = [vault.read_note(rel) for rel in in_place]
     ages = Counter()
     waiting = []
-    for note, p in zip(inbox, notes, strict=True):
+    for note in inbox + made_here:
+        here = note.path not in {n.path for n in inbox}
+        p = vault.resolve(note.path)
         days = (now - datetime.fromtimestamp(p.stat().st_mtime)).total_seconds() / 86400
-        waiting.append(Waiting(note.path, note.title, days, _snippet(note.body, note.title)))
+        waiting.append(Waiting(note.path, note.title, days, _snippet(note.body, note.title), here))
+        if here:
+            continue
         for name, limit in AGE_BUCKETS:
             if limit is None or days < limit:
                 ages[name] += 1
@@ -92,10 +106,12 @@ def inbox_stats(vault: Vault, log: ActivityLog, now: datetime) -> InboxStats:
         if r.get("event") == "arrived"
     ]
     return InboxStats(
-        waiting=len(notes),
+        waiting=len(inbox),
         ages=[(name, ages[name]) for name, _ in AGE_BUCKETS],
         arrived=per_day([t for t in arrivals if t], now),
         notes=sorted(waiting, key=lambda w: -w.days),
+        in_place=len(made_here),
+        parked=len(parked),
     )
 
 
@@ -372,7 +388,8 @@ def eval_runs(dirs: Iterable[Path], last: int = 6) -> list[EvalRun]:
 @dataclass
 class Event:
     time: datetime
-    kind: str  # arrived, proposed, approved, edited, rejected, skipped, failed, applied, undone
+    kind: str  # arrived, proposed, approved, edited, rejected, skipped, failed, applied, undone,
+    # parked, unparked
     name: str  # the note's file name
     detail: str = ""  # where it went, or the proposal's confidence and time
 
@@ -420,5 +437,12 @@ def activity(vault: Vault, log: ActivityLog, limit: int = 200) -> list[Event]:
             events.append(Event(t, "undone", _name(entry["dst"]), entry["src"].rsplit("/", 1)[0]))
         elif "id" in r and (r.get("batch", ""), r.get("src", "")) not in decided:
             events.append(Event(t, "applied", _name(r["dst"]), r["dst"].rsplit("/", 1)[0]))
+    from vault_librarian.intake import records as parking
+
+    for r in parking(vault):
+        if (t := _time(r.get("time"))) and r.get("event") in ("parked", "unparked"):
+            until = r.get("until", "")[:10] if r.get("event") == "parked" else ""
+            events.append(Event(t, r["event"], _name(r.get("path", "")),
+                                f"until {until}" if until else ""))
     events.sort(key=lambda e: e.time, reverse=True)
     return events[:limit]
