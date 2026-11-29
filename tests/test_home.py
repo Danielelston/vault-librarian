@@ -265,10 +265,13 @@ def test_height_never_hides_a_panel(vault, size):
         await loaded(pilot, app)
         screen = app.screen
         assert screen.has_class("-medium")
-        for selector in ("#col2", "#activity", "#calibration", "#corrections", "#models"):
+        await pilot.pause(0.2)
+        for selector in ("#col2", "#calibration", "#corrections", "#models"):
             assert screen.query_one(selector).styles.display == "block", selector
-        assert screen.query_one("#activity").size.height >= 5
-        assert "arrived" in text(app, "#timeline")
+        panels = screen.query("#activity, .activity-away")
+        shown = [a for a in panels if a.styles.display == "block"]
+        assert len(shown) == 1 and shown[0].size.height >= 5  # one activity panel, with room
+        assert "arrived" in str(shown[0].query_one("Timeline").render())
 
     drive(app, look, size=size)
 
@@ -350,3 +353,32 @@ def test_charts_refit_their_height_after_a_resize(vault):
         assert trust.size.height == lines  # no blank rows left from the narrow first measure
 
     drive(app, resize, size=(112, 50))
+
+
+
+def test_place_activity_picks_the_roomiest_column_without_flicker():
+    from vault_librarian.home import place_activity
+
+    assert place_activity({"left": 12, "col1": 30}, "left") == "left"  # room under the cards
+    assert place_activity({"left": 2, "col1": 20, "col2": 9}, "left") == "col1"
+    assert place_activity({"left": 2, "col1": 4, "col2": 5}, "left") == "left"  # nowhere better
+    # once moved, it needs a clear gain to move back (no flicker while resizing)
+    assert place_activity({"left": 9, "col1": 20}, "col1") == "col1"
+    assert place_activity({"left": 11, "col1": 20}, "col1") == "left"
+
+
+def test_short_large_screen_moves_activity_to_a_chart_column(vault):
+    app = home_app(vault, fake())
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        await pilot.pause(0.3)
+        assert not app.screen.has_class("act-col1") and not app.screen.has_class("act-col2")
+        await pilot.resize_terminal(170, 34)  # the cards now fill the left column
+        await pilot.pause(0.5)
+        screen = app.screen
+        assert screen.has_class("act-col1") or screen.has_class("act-col2")
+        moved = next(a for a in screen.query(".activity-away") if a.styles.display == "block")
+        assert moved.outer_size.height >= 12  # fills the spare height of the column
+
+    drive(app, look, size=(170, 66))

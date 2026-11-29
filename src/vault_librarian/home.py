@@ -89,6 +89,7 @@ EVENT_MARK = {
     "arrived": ("+", "cyan"), "proposed": ("…", "dim"), "approved": ("✓", "green"),
     "applied": ("✓", "green"), "edited": ("✎", "yellow"), "rejected": ("✗", "red"),
     "skipped": ("–", "dim"), "failed": ("!", "red"), "undone": ("↶", "magenta"),
+    "parked": ("⏸", "cyan"), "unparked": ("▶", "cyan"),
 }
 
 
@@ -128,6 +129,27 @@ def one_line(text: Text, width: int) -> Text:
     text = text.copy()
     text.truncate(width, overflow="ellipsis")
     return text
+
+
+ACTIVITY_MIN = 8  # rows the activity panel needs to be worth showing in a column
+SPOTS = ("left", "col1", "col2")
+
+
+def place_activity(free: dict[str, int], current: str, need: int = ACTIVITY_MIN,
+                   margin: int = 3) -> str:
+    """Which column the activity panel goes in: under the cards while they leave it `need` rows,
+    else the chart column with the most spare rows, if any has `need`. `free` holds the spare rows
+    of each column with activity taken out; a missing column is not on screen. A move needs
+    `margin` rows more than staying, so resizing does not make it flicker."""
+    def room(spot: str) -> int:
+        return free.get(spot, -1) - (0 if spot == current else margin)
+
+    if room("left") >= need:
+        return "left"
+    best = max((s for s in ("col1", "col2") if s in free), key=room, default=None)
+    if best is not None and room(best) >= need:
+        return best
+    return current if free.get(current, -1) >= need else "left"
 
 
 def card(key: str, title: str, *children, cls: str = "", id: str | None = None) -> Vertical:
@@ -295,6 +317,15 @@ class HomeScreen(Screen):
     HomeScreen.-medium #col2, HomeScreen.-medium .wide-only { display: block; }
     HomeScreen #inbox-list { height: auto; max-height: 4; border: none; padding: 0; }
     HomeScreen #parked { height: auto; max-height: 5; border: none; padding: 0; }
+    /* Activity sits under the cards, or at the bottom of a chart column with room (see
+       place_activity). One panel per spot, all showing the same events; one is visible. */
+    HomeScreen .card.activity-away { display: none; height: 1fr; min-height: 8; margin: 0; }
+    HomeScreen .activity-away Timeline { height: 1fr; }
+    HomeScreen.act-col1 #activity, HomeScreen.act-col2 #activity { display: none; }
+    HomeScreen.act-col1 #cards, HomeScreen.act-col2 #cards { max-height: 100%; }
+    HomeScreen.act-col1 #activity-col1, HomeScreen.act-col2 #activity-col2 { display: block; }
+    HomeScreen.act-col1 #col1, HomeScreen.act-col2 #col2 { height: 1fr; }
+    HomeScreen.act-col1 #corrections-panel, HomeScreen.act-col1 #corrections { height: auto; }
     HomeScreen.-large.-tall #col1 { height: 1fr; }
     HomeScreen.-large.-tall #corrections-panel { height: 1fr; min-height: 6; }
     HomeScreen.-large.-tall #corrections { height: 1fr; }
@@ -367,11 +398,15 @@ class HomeScreen(Screen):
                     yield panel("corrections · proposed → final", Chart(id="corrections",
                                                                          fill=True),
                                 id="corrections-panel")
+                    yield card("·", "Activity", Timeline(id="timeline-col1"),
+                               id="activity-col1", cls="activity-away")
                 with Vertical(id="col2", classes="col"):
                     yield panel("eval · exact folder", Chart(id="eval-cols"))
                     yield panel("proposal time", Static(id="latency-line"),
                                 Sparkline([], id="latency", classes="lat"))
                     yield panel("models", Static(id="models"))
+                    yield card("·", "Activity", Timeline(id="timeline-col2"),
+                               id="activity-col2", cls="activity-away")
         yield Static(Text("health: checking…", style="dim"), id="health")
         yield Footer()
 
@@ -380,6 +415,44 @@ class HomeScreen(Screen):
         self.check_health()
         self.check_models()
         self.set_interval(15, self.check_models)  # what Ollama has loaded changes as you work
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self.place_activity)
+
+    def _spare(self, column: str) -> int | None:
+        """Spare rows in a chart column, activity left out (None if the column is hidden)."""
+        col = self.query_one(f"#{column}")
+        if not col.display or not self.query_one("#charts").display:
+            return None
+        used = 0
+        for child in col.children:
+            if not child.display or child.has_class("activity-away"):
+                continue
+            if child.id == "corrections-panel":  # it stretches to fill: count what it shows
+                used += len(self.query_one("#corrections", Chart).render().plain.splitlines()) + 2
+            else:
+                used += child.outer_size.height
+        charts_h = self.query_one("#charts").size.height
+        if self.has_class("-medium"):  # stacked: both columns share the height
+            other = "col2" if column == "col1" else "col1"
+            used += sum(c.outer_size.height for c in self.query_one(f"#{other}").children
+                        if c.display and not c.has_class("activity-away"))
+        return charts_h - used
+
+    def place_activity(self) -> None:
+        cards = self.query_one("#cards")
+        free = {"left": self.query_one("#left").size.height - cards.virtual_size.height - 2}
+        for column in ("col1", "col2"):
+            spare = self._spare(column)
+            if spare is not None:
+                free[column] = spare
+        if self.has_class("-medium"):
+            free.pop("col1", None)  # stacked: the bottom of the column is col2's
+        current = next((s for s in SPOTS[1:] if self.has_class(f"act-{s}")), "left")
+        spot = place_activity(free, current)
+        if spot != current:
+            for s in SPOTS[1:]:
+                self.set_class(s == spot, f"act-{s}")
 
     def on_screen_resume(self) -> None:
         self.load()  # back from a page: counts may have changed
@@ -465,7 +538,9 @@ class HomeScreen(Screen):
             for w in inbox.notes
         ])
         waiting.display = bool(inbox.notes)
-        q("#timeline", Timeline).show_events(d["activity"], now)
+        for timeline in self.query(Timeline):
+            timeline.show_events(d["activity"], now)
+        self.call_after_refresh(self.place_activity)
         self.parked = d["parked"]
         q("#parked-line", Static).update(
             Text.assemble((str(len(self.parked)), "bold"), " parked · back when edited or the "
