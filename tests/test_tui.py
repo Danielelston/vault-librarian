@@ -133,7 +133,9 @@ def test_approve_writes_exactly_what_the_cli_writes(tmp_path, monkeypatch):
     assert entries[0] == entries[1] and len(entries[0]) == 1
 
 
-def test_edit_form_refuses_an_invented_folder_then_applies_a_real_one(vault):
+def test_edit_form_refuses_a_hard_limit_but_allows_a_new_folder_after_a_confirm(vault):
+    from vault_librarian.tui import ConfirmScreen
+
     app = make_app(vault, fake(GOOD))
 
     async def edit(pilot):
@@ -141,22 +143,32 @@ def test_edit_form_refuses_an_invented_folder_then_applies_a_real_one(vault):
         await pilot.press("e")
         await until(pilot, lambda: isinstance(app.screen, EditScreen))
         form = app.screen
-        form.query_one("#folder").value = "Resources/Invented"
+        form.query_one("#folder").value = "Private"  # a hard limit: refused, nothing sent
         await pilot.press("ctrl+s")
-        assert isinstance(app.screen, EditScreen)  # still open: nothing sent
-        assert "does not exist" in str(form.query_one("#error").render())
-        form.query_one("#folder").value = "Areas/Homelab"
-        form.query_one("#type").value = "how-to"
+        assert isinstance(app.screen, EditScreen)
+        assert "excluded" in str(form.query_one("#error").render())
+        form.query_one("#folder").value = "Resources/Invented"  # new: a warning, not a refusal
+        await until(pilot, lambda: "new folder: Resources/Invented/" in str(
+            form.query_one("#error").render()))
+        form.query_one("#type").value = "idea"
         form.query_one("#project").value = ""
         await pilot.press("ctrl+s")
         await until(pilot, lambda: not isinstance(app.screen, EditScreen))
         await until(pilot, lambda: state(app, NOTE) == "ready")  # re-shown after validation
-        assert "area: (none) -> homelab" in str(app.screen.query_one("#proposal").render())
+        shown = str(app.screen.query_one("#proposal").render())
+        assert "new folder  Resources/Invented/" in shown and "new folder in Resources/" in shown
         await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("n")  # no: nothing sent, the mark stays
+        await until(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
+        assert app.inbox.items[0].staged == "approve" and state(app, NOTE) == "ready"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
         await until(pilot, lambda: state(app, NOTE) == "applied")
 
     drive(app, edit)
-    assert (vault.root / "Areas/Homelab/already tagged.md").exists()
+    assert (vault.root / "Resources/Invented/already tagged.md").exists()
 
 
 def test_the_next_note_is_proposed_ahead_but_never_applied(vault):

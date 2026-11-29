@@ -59,8 +59,9 @@ uses a sign-in route OpenAI's terms do not allow, so it is parked. Read
 2. **Look around.** It lists the existing folders and the `type` values each folder uses. It is shown the 5
    most similar filed notes (local embeddings), and it can open a few notes with its tools.
 3. **Propose.** It drafts a destination and properties. Code checks the draft against facts from the vault:
-   the folder exists, the `type` is allowed, the project matches the folder. A failed check is sent back to
-   the model once. If it still fails, the note is marked as needing a human.
+   the `type` is allowed, the project matches the folder, and the folder is a real place for a note. A
+   failed check is sent back to the model once. If it still fails, the note is marked as needing a human.
+   The model may suggest a folder that does not exist yet (see [New folders](#new-folders)).
 4. **Ask you.** The terminal UI (or `librarian triage` at a prompt) shows the move and the frontmatter
    diff. Nothing is written until you approve.
 5. **Apply and log.** One write step moves the note, edits only the frontmatter keys it changes, and can
@@ -195,7 +196,7 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
   The note body is copied byte for byte. The one addition is an optional `## Related` link list at the
   end, which undo removes exactly.
 - Before writing, the apply step re-checks that the note is unchanged since the proposal and that the
-  destination is free.
+  destination is free. A folder is created only after you confirm it by name, and undo removes it again.
 - `.obsidian/`, `.trash/`, `Attachments/`, the tool's own `.librarian/` folder and your private folders are
   never read.
 - State lives in `<vault>/.librarian/`, hidden from Obsidian and from the agent: `undo.jsonl`
@@ -254,7 +255,8 @@ text.
 - **Edit** (`e`) opens a form instead of the one-line edit. It is sent straight away, because an edit
   writes nothing: the agent re-checks it and shows the new proposal, which you then mark. The folder field
   completes as you type, and a list under it shows the folders at the level you have typed (`↓` to pick
-  from it). The form will not send a folder the agent would reject. Type is a list of your vault's
+  from it). You may type any folder, including a new one: what a new folder would break shows under the
+  field as a warning (see [New folders](#new-folders)). Type is a list of your vault's
   types, and related links are checkboxes. Existing tags are shown and always kept.
 - **The next note is proposed while you read this one**, so you usually don't wait for the model.
   Proposing never writes; only an approve does. One note at a time is proposed ahead.
@@ -325,6 +327,26 @@ up once, with a fix that renames the less used spelling everywhere.
 
 Audit's progress lives in the ledger: a fixed or kept note becomes `audited`, and undoing a fix puts it
 back in the backlog. A note with a finding still left (a type to choose) stays in the backlog.
+
+### New folders
+
+The librarian follows your vault's folders, but you own them. The model may suggest a folder that does
+not exist yet, and you may type any folder in the edit form. Where a new folder departs from the
+structure your vault already has, it says how, and lets you decide:
+
+- a new top-level folder, or several new levels at once;
+- a new project or area;
+- a subfolder name no other project or area uses at that depth (a project gaining the `Ops/` other
+  projects have is fine and gets no warning);
+- a note straight into `Projects/` or `Areas/` instead of a project or area inside them.
+
+A suggestion like that is sent back to the model once, since an existing folder is usually right; if it
+proposes the folder again, it reaches you as a suggestion with its warnings, not as an error. Approving a
+note that needs new folders asks once more, naming each folder (the UI before `ctrl+s` sends, `triage`
+at the prompt). The folders are created with the note, and undo removes them when they are empty again.
+
+What is never allowed: a folder outside the vault, in `Inbox/`, in an excluded or private folder, a
+hidden (dot) folder, or a file name.
 
 ### Notes made in place, and parking
 

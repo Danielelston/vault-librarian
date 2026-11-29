@@ -7,7 +7,7 @@ human-readable errors that are fed back to the model for one retry.
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
@@ -208,40 +208,71 @@ def validate_draft(
     return errors
 
 
-def check_dest(dest: str, vault: Vault) -> list[str]:
-    if not dest or dest in {"Inbox", "."}:
-        return ["dest_folder must be a real destination, not the Inbox"]
-    if dest in CONTAINER_FOLDERS:
-        return [f"{dest!r} only holds subfolders; choose a folder inside it, e.g. {dest}/<name>"]
+@dataclass
+class FolderCheck:
+    """Where a note would go. `errors` are hard limits; `warnings` say how a folder breaks the
+    vault's structure, which the human may accept (D23); `new` lists the folders to create."""
+
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    new: list[str] = field(default_factory=list)
+
+
+def folder_check(dest: str, vault: Vault) -> FolderCheck:
+    dest = dest.strip().strip("/")
+    out = FolderCheck()
+    parts = dest.split("/") if dest else []
+    if not dest or dest == "." or parts[0] == INBOX:
+        out.errors.append("dest_folder must be a real destination, not the Inbox")
+        return out
     try:
         target = vault.resolve(dest)
     except VaultPathError as exc:
-        return [str(exc)]
+        out.errors.append(str(exc))
+        return out
+    if any(p.startswith(".") or not p for p in parts):
+        out.errors.append(f"{dest!r}: hidden or empty folder names are not allowed")
+        return out
+    if vault.is_excluded(target):
+        out.errors.append(f"{dest!r} is an excluded or private folder")
+        return out
+    if target.exists() and not target.is_dir() or target.suffix:
+        out.errors.append(f"{dest!r} is a file or file name, not a folder")
+        return out
+    if dest in CONTAINER_FOLDERS:
+        out.warnings.append(f"{dest}/ holds only {dest.lower()} folders; a note directly in it "
+                            "breaks that")
     if target.is_dir():
-        return []
-    if target.exists() or target.suffix:
-        return [f"{dest!r} is a file or file name, not a folder"]
-    # A new folder is a hallucination unless it copies structure the vault already has: one new
-    # level inside an existing project/area, named like a folder another project/area already has
-    # in the same place (e.g. a project gaining the `Ops/` other projects have).
-    parts = dest.split("/")
-    if target.parent == vault.root:
-        return [f"top-level folder {dest!r} does not exist; choose an existing folder"]
-    if not target.parent.is_dir():
-        return [f"folder {dest!r} does not exist and neither does its parent"]
-    if parts[0] in CONTAINER_FOLDERS and len(parts) == 2:
+        return out
+    # Folders to create, outermost first, and how they depart from the structure there is.
+    existing = 0
+    while existing < len(parts) and (vault.root / "/".join(parts[: existing + 1])).is_dir():
+        existing += 1
+    out.new = ["/".join(parts[:n]) for n in range(existing + 1, len(parts) + 1)]
+    if existing == 0:
+        out.warnings.append(f"new top-level folder {parts[0]!r}")
+    if len(out.new) > 1:
+        out.warnings.append(f"creates {len(out.new)} new folders, not one")
+    if parts[0] in CONTAINER_FOLDERS and existing < 2:
         kind = "project" if parts[0] == "Projects" else "area"
-        known = sorted(p.name for p in target.parent.iterdir() if p.is_dir())
-        return [f"{dest!r}: there is no {kind} {parts[1]!r}; existing: {known}"]
-    if parts[0] in CONTAINER_FOLDERS and _used_elsewhere(vault, parts):
-        return []
-    here = sorted(
-        p.name for p in target.parent.iterdir() if p.is_dir() and not vault.is_excluded(p)
-    )
-    return [
-        f"folder {dest!r} does not exist; use an existing folder"
-        + (f" such as one of {here} in {target.parent.name}/" if here else "")
-    ]
+        out.warnings.append(f"new {kind} {parts[1]!r}")
+    elif len(out.new) == 1 and existing >= 1:
+        parent = vault.root / "/".join(parts[:existing])
+        fits = parts[0] in CONTAINER_FOLDERS and _used_elsewhere(vault, parts)
+        if not fits:
+            here = sorted(p.name for p in parent.iterdir()
+                          if p.is_dir() and not vault.is_excluded(p))
+            where = parts[0].lower()[:-1] if parts[0] in CONTAINER_FOLDERS else ""
+            out.warnings.append(
+                (f"no other {where} has a {parts[-1]!r} folder here"
+                 if where else f"new folder in {parent.name}/")
+                + (f" (existing: {', '.join(here)})" if here else ""))
+    return out
+
+
+def check_dest(dest: str, vault: Vault) -> list[str]:
+    """The hard limits on a destination (see `folder_check` for structure warnings)."""
+    return folder_check(dest, vault).errors
 
 
 def _used_elsewhere(vault: Vault, parts: list[str]) -> bool:

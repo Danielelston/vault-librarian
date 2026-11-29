@@ -145,7 +145,6 @@ def test_apply_creates_one_new_folder(vault):
     "src,dest,why",
     [
         ("Inbox/broken yaml.md", "Resources/Vault", "unreadable frontmatter"),
-        ("Inbox/loose idea.md", "Projects/alpha/New/Deeper", "more than one new folder"),
         ("Inbox/loose idea.md", "Private", "excluded"),
         ("Inbox/loose idea.md", "../outside", "escapes"),
         ("Inbox/ghost.md", "Resources/Vault", "no longer exists"),
@@ -181,6 +180,15 @@ def test_apply_never_overwrites(vault):
 
 
 # ---- undo --------------------------------------------------------------------------
+
+
+def test_apply_creates_several_new_folders_and_undo_removes_them(vault):
+    before = snapshot(vault)
+    entry = apply(vault, "Inbox/loose idea.md", "Projects/alpha/New/Deeper", {"type": "idea"})
+    assert entry["created_dirs"] == ["Projects/alpha/New", "Projects/alpha/New/Deeper"]
+    assert (vault.root / "Projects/alpha/New/Deeper/loose idea.md").exists()
+    undo(vault, last=1)
+    assert snapshot(vault) == before  # both folders gone again
 
 
 def test_undo_batch_restores_the_vault_byte_identical(vault):

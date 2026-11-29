@@ -135,8 +135,8 @@ def test_invalid_edit_goes_back_to_the_human_and_cannot_be_approved(vault):
     model = FakeModel(decide=[GOOD])
     g = graph_for(vault, model)
     advance(g, "b", NOTE)
-    step = advance(g, "b", NOTE, {"action": "edit", "edits": {"dest_folder": "Projects/Design"}})
-    assert any("there is no project" in e for e in step.pending["errors"])
+    step = advance(g, "b", NOTE, {"action": "edit", "edits": {"dest_folder": "Private"}})
+    assert any("excluded" in e for e in step.pending["errors"])
     assert model.decider.calls == 1  # the model was not asked to fix a human's edit
     step = advance(g, "b", NOTE, {"action": "approve"})  # approving an invalid proposal...
     assert step.pending is not None  # ...just asks again
@@ -147,7 +147,7 @@ def test_an_earlier_blocked_approve_does_not_carry_over_to_an_edit(vault):
     before = snapshot(vault)
     g = graph_for(vault, FakeModel(decide=[GOOD]))
     advance(g, "b", NOTE)
-    advance(g, "b", NOTE, {"action": "edit", "edits": {"dest_folder": "Projects/Design"}})
+    advance(g, "b", NOTE, {"action": "edit", "edits": {"dest_folder": "Private"}})
     advance(g, "b", NOTE, {"action": "approve"})  # blocked: proposal invalid
     step = advance(g, "b", NOTE, {"action": "edit", "edits": {"dest_folder": "Resources/Vault"}})
     assert step.pending is not None  # shown again; not applied on the stale "approve"
@@ -171,3 +171,34 @@ def test_note_changed_while_waiting_is_not_written(vault):
     step = advance(g, "b", NOTE, {"action": "approve"})
     assert "changed since" in step.values["apply_error"]
     assert snapshot(vault) == before
+
+
+# ---- new folders (D23): the model may suggest one, the human decides --------------------------
+
+
+def test_a_structure_breaking_new_folder_is_sent_back_once_then_offered(vault):
+    new = GOOD.model_copy(update={"dest_folder": "Projects/alpha/Follow-ups"})
+    model = FakeModel(decide=[new, new])
+    step = advance(graph_for(vault, model), "b", NOTE)
+    assert model.decider.calls == 2  # told once that the folder breaks the structure
+    assert step.pending["errors"] == []
+    assert step.pending["draft"]["dest_folder"].endswith("Follow-ups")
+    assert step.pending["new_folders"] == ["Projects/alpha/Follow-ups"]
+    assert any("no other project" in w for w in step.pending["folder_warnings"])
+    assert not step.values.get("needs_human")  # a suggestion, not a failure
+
+
+def test_a_new_folder_that_fits_the_structure_is_offered_at_once(vault):
+    before = snapshot(vault)
+    ops = GOOD.model_copy(update={"dest_folder": "Projects/alpha/Ops"})  # other projects have Ops/
+    model = FakeModel(decide=[ops])
+    g = graph_for(vault, model)
+    step = advance(g, "b", NOTE)
+    assert model.decider.calls == 1 and step.pending["new_folders"] == ["Projects/alpha/Ops"]
+    assert step.pending["folder_warnings"] == []
+    step = advance(g, "b", NOTE, {"action": "approve"})
+    assert (vault.root / "Projects/alpha/Ops/already tagged.md").exists()
+    from vault_librarian.writer import undo
+
+    undo(vault, batch="b")
+    assert snapshot(vault) == before  # the created folder is gone again
