@@ -250,8 +250,12 @@ def apply_change(
     batch: str,
     links: list[str] | None = None,
     log: UndoLog | None = None,
+    ledger_how: str | None = None,
 ) -> dict[str, Any]:
-    """Move one note, edit its frontmatter, append links. Returns the undo entry or raises."""
+    """Move one note, edit its frontmatter, append links. Returns the undo entry or raises.
+
+    `ledger_how` records the note in the ledger with that state (default: `applied`, or
+    `in-place` when it stays put) and remembers its earlier state, which undo puts back."""
     log = log or UndoLog.for_vault(vault)
     try:
         src_path = vault.resolve(src)
@@ -301,6 +305,8 @@ def apply_change(
         "appended": appended,
         "created_dirs": created,
     }
+    if ledger_how:
+        entry["ledger"] = {"how": ledger_how, "before": _ledger_state(vault, entry["src"])}
     log.append(entry)  # logged before anything changes, so a crash is always recoverable
     for rel in created:
         (vault.root / rel).mkdir()
@@ -309,7 +315,8 @@ def apply_change(
     else:
         _write_new(dst_path, new_header + new_body)
         src_path.unlink()
-    _ledger(vault, entry["dst"], "in-place" if dst_path == src_path else "applied")
+    _ledger(vault, entry["dst"],
+            ledger_how or ("in-place" if dst_path == src_path else "applied"))
     return entry
 
 
@@ -325,6 +332,16 @@ def _ledger(vault: Vault, rel: str, how: str | None) -> None:
             Ledger.for_vault(vault).record(rel, how)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _ledger_state(vault: Vault, rel: str) -> str | None:
+    """The note's ledger state, or None (also when the ledger cannot be read)."""
+    from vault_librarian.ledger import Ledger  # the ledger imports this module
+
+    try:
+        return Ledger.for_vault(vault).how(rel)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def undo_entry(vault: Vault, entry: dict[str, Any], log: UndoLog | None = None) -> None:
@@ -363,7 +380,11 @@ def undo_entry(vault: Vault, entry: dict[str, Any], log: UndoLog | None = None) 
         dst.unlink()
     _remove_empty_dirs(vault, entry)
     log.append({"undo": entry["id"], "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
-    _ledger(vault, entry["dst"], None)  # not vetted any more: reviewed again if it is filed
+    before = entry.get("ledger", {}).get("before")
+    if before:  # e.g. an audit fix: the note goes back to the state it had (`baseline`)
+        _ledger(vault, entry["src"], before)
+    else:
+        _ledger(vault, entry["dst"], None)  # not vetted any more: reviewed again if it is filed
 
 
 def _remove_empty_dirs(vault: Vault, entry: dict[str, Any]) -> None:

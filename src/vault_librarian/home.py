@@ -24,8 +24,9 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Footer, OptionList, Sparkline, Static
 from textual.widgets.option_list import Option
 
-from vault_librarian import charts, intake, stats
+from vault_librarian import audit, charts, intake, stats
 from vault_librarian.activity import ActivityLog
+from vault_librarian.audit_page import AuditPage
 from vault_librarian.history import HistoryPage
 from vault_librarian.index import Index
 from vault_librarian.index_page import IndexPage
@@ -359,9 +360,7 @@ class HomeScreen(Screen):
                     yield card("3", "Index", Static(id="index-line"), Static(id="index-meter",
                                                                             classes="chart"),
                                id="index-card")
-                    yield card("4", "Audit", Static(Text(
-                        "planned: review types and tags of notes the librarian has not checked",
-                        style="dim")))
+                    yield card("4", "Audit", Static(id="audit-line"), id="audit-card")
                     yield card("p", "Parked", Static(id="parked-line"), OptionList(id="parked"),
                                Static(Text("↑↓ choose · enter unpark", style="dim")))
                     yield card("b", "Paused batches", Static(id="batches-line"),
@@ -566,6 +565,8 @@ class HomeScreen(Screen):
                                                  style="yellow"))
         q("#index-meter", Static).update(charts.meter("indexed", idx.indexed, idx.total))
 
+        self.load_audit()
+
         q("#batches-line", Static).update(Text.assemble(
             (str(len(self.batches)), "bold"), " paused · ", (str(paused), "bold"), " notes waiting")
             if self.batches else Text("none paused", style="dim"))
@@ -615,6 +616,27 @@ class HomeScreen(Screen):
         else:
             q("#latency-line", Static).update(Text("no proposals logged yet", style="dim"))
         q("#latency", Sparkline).data = dec.seconds
+
+    @work(thread=True, exclusive=True, group="audit")
+    def load_audit(self) -> None:
+        """The Audit card, on its own: checking every older note takes longer than the rest."""
+        found = audit.report(self.ctx.vault)
+        self.app.call_from_thread(self.show_audit, found)
+
+    def show_audit(self, found: audit.Report) -> None:
+        q = self.query_one
+        q("#audit-card").set_class(bool(found.count), "warn")
+        if found.count:
+            line = Text.assemble(("⚠ ", "yellow"), (str(found.count), "bold"), " finding(s) in ",
+                                 (str(len(found.notes) + len(found.tags)), "bold"),
+                                 " note(s) or tag(s) · ", (str(found.backlog), "bold"),
+                                 " note(s) from before the librarian left to audit")
+        elif found.backlog:
+            line = Text.assemble((str(found.backlog), "bold"), " note(s) from before the "
+                                 "librarian, all passing the checks")
+        else:
+            line = Text("every note filed or audited", style="green")
+        q("#audit-line", Static).update(line)
 
     # ---- actions -------------------------------------------------------
 
@@ -699,31 +721,6 @@ class HomeScreen(Screen):
             f"Moves {e['dst']} back to {e['src']} and restores its frontmatter."), done)
 
 
-# ---- pages still to come -----------------------------------------------------------
-
-
-class PlannedPage(Screen):
-    DEFAULT_CSS = """
-    PlannedPage #bar { height: 1; padding: 0 1; background: $panel; }
-    PlannedPage #what { padding: 1 2; }
-    """
-
-    def __init__(self, name: str, text: str) -> None:
-        super().__init__()
-        self.page, self.text = name, text
-
-    def compose(self) -> ComposeResult:
-        yield Static(page_bar(self.page), id="bar")
-        yield Static(Text(self.text), id="what")
-        yield Footer()
-
-
-PLANNED = {
-    "audit": "Audit is coming to this page: types and tags of notes the librarian has not "
-             "checked, against your conventions doc, fixed with approval and undo.",
-}
-
-
 # ---- the app -----------------------------------------------------------------------
 
 
@@ -757,8 +754,7 @@ class LibrarianApp(App[Result | None]):
                                                     busy=self.applying))
         self.add_mode("index", lambda: IndexPage(self.ctx.vault, self.ctx.open_index,
                                                 self.ctx.now))
-        for name, text in PLANNED.items():
-            self.add_mode(name, lambda name=name, text=text: PlannedPage(name, text))
+        self.add_mode("audit", lambda: AuditPage(self.ctx.vault, busy=self.applying))
         if self.first == "inbox":
             self.open_inbox(self.first_batch, self.first_targets)
         else:

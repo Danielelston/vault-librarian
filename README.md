@@ -20,6 +20,8 @@ leave the machine.
   log first, and the History page undoes a change, a batch or any set you choose.
 - **Shows how it is doing.** A home screen shows what needs attention, how often you accept its
   proposals, where you corrected it, eval accuracy per model and whether each model fits your GPU.
+- **Cleans up older notes.** Audit checks the notes that were in the vault before the librarian
+  against the same rules, and fixes their frontmatter with your approval and undo.
 - **Keeps private things private.** Private folders are never read, indexed or shown even to the local
   model.
 - **Measures itself.** `eval` scores it on notes you have already filed, so you can compare models and
@@ -187,7 +189,8 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
 
 ## Safety
 
-- Nothing is written without your approval. `propose`, `eval` and `survey` never write.
+- Nothing is written without your approval. `propose`, `eval` and `survey` never write. Audit's fixes
+  and History's undos each ask first, listing what changes.
 - Only the `type`, `project`, `area`, `status` and `tags` frontmatter lines change, and only when needed.
   The note body is copied byte for byte. The one addition is an optional `## Related` link list at the
   end, which undo removes exactly.
@@ -210,8 +213,8 @@ needs attention and never calls the model, so it opens at once (about 0.6 s on t
 
 - **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
   resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
-  `3` Index (notes new or changed since the last update, new folders), `4` Audit (planned), `p` Parked.
-  `0` (or `h`, `esc`) returns home. The Audit page is a placeholder for now.
+  `3` Index (notes new or changed since the last update, new folders), `4` Audit (findings in notes
+  from before the librarian), `p` Parked. `0` (or `h`, `esc`) returns home.
 - **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
   proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
 - **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
@@ -293,6 +296,34 @@ that appeared (or went) since the last update.
 
 The Inbox page's top bar warns when the index is behind, since related-note suggestions would then miss
 notes. An Inbox session updates the index as it starts, so this mostly catches notes changed since.
+
+### Audit page
+
+The Audit page (`4`) checks the notes that were already in the vault when the librarian first ran:
+the backlog it never filed or reviewed. Each is checked against your conventions doc, with the same
+rules a proposal must pass, and no model call:
+
+- a `type` that is missing or not in the conventions (`Design` → `design` when the match is clear);
+- tags that are not kebab-case (`Home Lab` → `home-lab`);
+- `project` / `area` that disagree with the folder (a note under `Projects/alpha/` needs
+  `project: alpha` and no `area`), or name a project or area that does not exist.
+
+`status` is left alone: the conventions name the values for new notes, and older notes may keep theirs.
+Tags are also compared across the whole vault, so one tag spelled two ways (`home-lab`, `homelab`) shows
+up once, with a fix that renames the less used spelling everywhere.
+
+- `✎` marks a fix the facts decide; **`enter`** applies it (on a note row, every such fix for the note).
+  **`space`** marks fixes and **`ctrl+s`** applies everything marked as one batch.
+- `?` marks a finding only you can decide, such as which `type` a note should have: **`e`** sets the
+  type and tags by hand.
+- **`k`** keeps a note as it is: it is recorded as audited and no longer flagged. Nothing in the note
+  changes.
+- Every fix first asks, listing each note and the frontmatter lines that change. Only those lines are
+  written; the body and the location never change. Fixes go to the undo log first, one batch per
+  confirm, and History (`2`) undoes them. A note changed since it was checked is refused.
+
+Audit's progress lives in the ledger: a fixed or kept note becomes `audited`, and undoing a fix puts it
+back in the backlog. A note with a finding still left (a type to choose) stays in the backlog.
 
 ### Notes made in place, and parking
 

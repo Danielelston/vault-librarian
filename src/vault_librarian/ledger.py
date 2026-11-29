@@ -7,6 +7,7 @@ Notes themselves are never marked. `how` is one of:
 - `in-place`: a note made outside the Inbox, reviewed and approved where it is
 - `hydrated`: a note made outside the Inbox whose frontmatter already passed the checks
 - `baseline`: already in the vault when the ledger was created (the backlog Audit reviews)
+- `audited`: a baseline note Audit reviewed (fixed, or kept as it is)
 
 A scan stats every filed note and compares size and mtime with its row. Only notes with no row are
 hashed, to tell a note moved by hand (its body hash matches a row whose path is gone) from a new
@@ -93,6 +94,17 @@ class Ledger:
         with self._db() as db:
             row = db.execute("SELECT how FROM notes WHERE path = ?", (rel,)).fetchone()
         return row[0] if row else None
+
+    def states(self) -> dict[str, str]:
+        """Every note's state, by path."""
+        with self._db() as db:
+            return dict(db.execute("SELECT path, how FROM notes"))
+
+    def paths(self, how: str) -> list[str]:
+        """Notes in one state, by path."""
+        with self._db() as db:
+            return [r[0] for r in db.execute(
+                "SELECT path FROM notes WHERE how = ? ORDER BY path", (how,))]
 
     # ---- scanning ------------------------------------------------------
 
