@@ -128,6 +128,8 @@ private folders, in the user file so they apply wherever you run the tool. `.env
 | `LIBRARIAN_OLLAMA_URL` | `http://localhost:11434` | Ollama server, e.g. a GPU box on your network |
 | `LIBRARIAN_OLLAMA_NUM_PREDICT` | `2048` | Output token cap per call (stops runaway generations) |
 | `LIBRARIAN_OLLAMA_TIMEOUT_S` | `300` | Per-request timeout |
+| `LIBRARIAN_ANTHROPIC_MODEL` | `claude-sonnet-5-5` | Model for the set-aside Anthropic backend. See [Experimental](#experimental). |
+| `LIBRARIAN_CHATGPT_MODEL` | `gpt-6.2-sol` | Model for the parked ChatGPT backend. Do not use; see [Experimental](#experimental). |
 
 `librarian eval --model NAME --num-ctx N` overrides the model for one eval run, so you can compare models
 before you switch.
@@ -200,8 +202,9 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
 - `.obsidian/`, `.trash/`, `Attachments/`, the tool's own `.librarian/` folder and your private folders are
   never read.
 - State lives in `<vault>/.librarian/`, hidden from Obsidian and from the agent: `undo.jsonl`
-  (append-only), `checkpoints.sqlite`, `index.sqlite`, `ledger.sqlite` (notes it filed or checked), the
-  activity logs (`decisions.jsonl`, `inbox.jsonl`) and `eval/` results.
+  (append-only), `checkpoints.sqlite`, `index.sqlite`, `ledger.sqlite` (notes it filed or checked),
+  `parked.jsonl` (parked notes and when each comes back), the activity logs (`decisions.jsonl`,
+  `inbox.jsonl`) and `eval/` results.
 - **Start on a copy of your vault.** Run `LIBRARIAN_VAULT_ROOT=/path/to/copy librarian triage` until you
   trust it.
 
@@ -215,7 +218,8 @@ needs attention and never calls the model, so it opens at once (about 0.6 s on t
 - **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
   resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
   `3` Index (notes new or changed since the last update, new folders), `4` Audit (findings in notes
-  from before the librarian), `p` Parked. `0` (or `h`, `esc`) returns home.
+  from before the librarian), `p` Parked. `0` (or `h`, `esc`) returns home. `r` refreshes home and the
+  History, Index and Audit pages (on the Inbox page, `r` is reject).
 - **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
   proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
 - **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
@@ -245,8 +249,8 @@ on the left, each marked with its state. The note on screen shows the proposed c
 text.
 
 - **Answers are marked first, then submitted.** `a` approve, `r` reject, `s` skip, `p` park and (for a
-  note made in place) `k` keep as is mark the note and move to the next one. Nothing is sent until you press **`ctrl+s`**, which submits every marked note.
-  Until then you can change your mind: the same key again unmarks, and another key replaces the mark.
+  note made in place) `k` keep as is mark the note and move to the next one. Nothing is sent until you
+  press **`ctrl+s`**, which submits every marked note. Until then you can change your mind: the same key again unmarks, and another key replaces the mark.
   Approve is greyed out while the proposal has errors. A marked note's icon shows your choice (`✓`, `✗`,
   `–`, `⏸`, `=`), and the bottom of the list counts what is marked, what is done (applied, rejected,
   skipped, parked, kept) and what is still open.
