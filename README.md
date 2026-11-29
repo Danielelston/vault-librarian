@@ -174,7 +174,8 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
 - `.obsidian/`, `.trash/`, `Attachments/`, the tool's own `.librarian/` folder and your private folders are
   never read.
 - State lives in `<vault>/.librarian/`, hidden from Obsidian and from the agent: `undo.jsonl`
-  (append-only), `checkpoints.sqlite`, `index.sqlite`.
+  (append-only), `checkpoints.sqlite`, `index.sqlite`, the activity logs (`decisions.jsonl`,
+  `inbox.jsonl`) and `eval/` results.
 - **Start on a copy of your vault.** Run `LIBRARIAN_VAULT_ROOT=/path/to/copy librarian triage` until you
   trust it.
 
@@ -286,7 +287,8 @@ stripped, note hidden from the agent's tools), presents each as a new Inbox note
 reads only. A run reports exact-folder, top-level, project/area and `type` accuracy, plus LLM calls, tokens
 and seconds per note.
 
-The first run for a `--seed`/`--sample` pair saves the sample to `.librarian/eval/samples/`, and later runs
+Results are saved to `<vault>/.librarian/eval/` (`--out` to change it), where the home screen's eval chart
+reads them. The first run for a `--seed`/`--sample` pair saves the sample to `eval/samples/` there, and later runs
 reuse it, so results stay comparable as the vault grows. `--resample` draws a new one. `--no-neighbours` and
 `--no-checks` turn off the similar-notes hint and the fact checks to measure what they add.
 

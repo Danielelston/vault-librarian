@@ -380,7 +380,7 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         vault=vault,
         setup=setup,
         log=ActivityLog.for_vault(vault, model=s.chat_model),
-        eval_dirs=[vault.root / ".librarian" / "eval", Path(".librarian/eval").resolve()],
+        eval_dirs=[eval_dir(vault)],
         checks=lambda: run_checks(Settings()),
     )
     app = LibrarianApp(ctx, start=start, batch=batch, targets=targets)
@@ -396,6 +396,14 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
                    f"{result.batch} (or open vlib and press 1)")
     _summary(counts, result.batch)
+
+
+def eval_dir(vault: Vault) -> Path:
+    """Where `eval` saves results and frozen samples, and where home reads them: in the vault's
+    state folder, so they do not depend on where the command is run."""
+    from vault_librarian.writer import STATE_DIR
+
+    return vault.root / STATE_DIR / "eval"
 
 
 def _activity(s: Settings, vault: Vault):
@@ -479,9 +487,10 @@ def eval_cmd(
         str | None, typer.Option(help="Chat model of the provider, e.g. qwen3:14b.")
     ] = None,
     num_ctx: Annotated[int | None, typer.Option(help="Context window override.")] = None,
-    out: Annotated[Path, typer.Option(help="Where to save the JSON result.")] = Path(
-        ".librarian/eval"
-    ),
+    out: Annotated[
+        Path | None,
+        typer.Option(help="Where to save results and samples. Default: <vault>/.librarian/eval."),
+    ] = None,
     resample: Annotated[
         bool, typer.Option(help="Draw a new sample instead of reusing the saved one.")
     ] = False,
@@ -524,6 +533,7 @@ def eval_cmd(
     if num_ctx:
         s = s.model_copy(update={"ollama_num_ctx": num_ctx})
     vault = _vault(s)
+    out = out or eval_dir(vault)
     cases, population, missing = frozen_cases(
         vault, sample=sample, seed=seed, store=out, resample=resample
     )

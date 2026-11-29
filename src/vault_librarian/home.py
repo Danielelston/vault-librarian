@@ -47,6 +47,26 @@ class Context:
 # ---- small widgets -----------------------------------------------------------------
 
 
+class Chart(Static):
+    """A chart drawn at the width it is given, and redrawn when that changes. Never wraps."""
+
+    def __init__(self, id: str) -> None:
+        super().__init__("", id=id)
+        self.draw: Callable[[int], Text] | None = None
+
+    def plot(self, draw: Callable[[int], Text]) -> None:
+        self.draw = draw
+        self.refresh(layout=True)
+
+    def render(self) -> Text:
+        if self.draw is None:
+            return Text("")
+        return charts.cropped(self.draw(max(20, self.content_size.width)))
+
+    def on_resize(self) -> None:
+        self.refresh()
+
+
 def card(key: str, title: str, *children, cls: str = "", id: str | None = None) -> Vertical:
     head = Static(Text.assemble((f"{key} ", "bold yellow"), (title, "bold")), classes="head")
     return Vertical(head, *children, classes=f"card {cls}".strip(), id=id)
@@ -212,12 +232,12 @@ class HomeScreen(Screen):
                            OptionList(id="batches"),
                            Static(Text("↑↓ choose · enter resume · x discard", style="dim")))
             with Vertical(id="col1", classes="col"):
-                yield panel("agent trust, per week", Static(id="trust"))
-                yield panel("where filed notes went · 30 days", Static(id="where"))
-                yield panel("eval · exact folder", Static(id="eval-bars"), cls="medium-only")
-                yield panel("confidence vs reality", Static(id="calibration"), cls="wide-only")
+                yield panel("agent trust, per week", Chart(id="trust"))
+                yield panel("where filed notes went · 30 days", Chart(id="where"))
+                yield panel("eval · exact folder", Chart(id="eval-bars"), cls="medium-only")
+                yield panel("confidence vs reality", Chart(id="calibration"), cls="wide-only")
             with Vertical(id="col2", classes="col"):
-                yield panel("eval · exact folder", Static(id="eval-cols"))
+                yield panel("eval · exact folder", Chart(id="eval-cols"))
                 yield panel("proposal time", Static(id="latency-line"),
                             Sparkline([], id="latency", classes="lat"))
         yield Static(Text("health: checking…", style="dim"), id="health")
@@ -322,21 +342,31 @@ class HomeScreen(Screen):
         ])
         options.display = bool(self.batches)
 
-        q("#trust", Static).update(charts.stacked(dec.weeks, 28))
-        q("#where", Static).update(charts.hbars(hist.where, 24))
-        q("#calibration", Static).update(
-            charts.hbars(dec.calibration, 20, "green", suffix=lambda r: f" {r[1]}%  n={r[2]}")
-            .append("\nshare approved as proposed, by the model's confidence", "dim")
-            if dec.calibration else Text("no decisions logged yet", style="dim"))
+        q("#trust", Chart).plot(lambda w: charts.stacked(dec.weeks, 0, fit=w))
+        q("#where", Chart).plot(lambda w: charts.hbars(hist.where, 0, fit=w))
+
+        def calibration(w: int) -> Text:
+            if not dec.calibration:
+                return Text("no decisions logged yet", style="dim")
+            return charts.hbars(dec.calibration, 0, "green", fit=w,
+                                suffix=lambda r: f" {r[1]}%  n={r[2]}").append(
+                "\napproved as proposed, by confidence", "dim")
+
+        q("#calibration", Chart).plot(calibration)
         evals = d["evals"]
-        q("#eval-bars", Static).update(
-            charts.hbars([(f"{r.date[4:6]}-{r.date[6:]} {r.model}{'*' if r.cloud else ''}",
-                           r.folder) for r in evals], 20, suffix=lambda row: f" {row[1]}%")
-            .append("\n* cloud backend, parked" if any(r.cloud for r in evals) else "", "dim")
-            if evals
-            else Text("no eval runs found", style="dim"))
-        q("#eval-cols", Static).update(charts.columns(
-            [(r.model, f"{r.date[4:6]}-{r.date[6:]}", r.folder, r.cloud) for r in evals]))
+
+        def eval_bars(w: int) -> Text:
+            if not evals:
+                return Text("no eval runs found", style="dim")
+            rows = [(f"{r.date[4:6]}-{r.date[6:]} {r.model}{'*' if r.cloud else ''}", r.folder)
+                    for r in evals]
+            out = charts.hbars(rows, 0, fit=w, suffix=lambda row: f" {row[1]}%")
+            return out.append("\n* cloud backend, parked" if any(r.cloud for r in evals) else "",
+                              "dim")
+
+        q("#eval-bars", Chart).plot(eval_bars)
+        cols = [(r.model, f"{r.date[4:6]}-{r.date[6:]}", r.folder, r.cloud) for r in evals]
+        q("#eval-cols", Chart).plot(lambda w: charts.columns(cols, fit=w))
         if dec.seconds:
             med = sorted(dec.seconds)[len(dec.seconds) // 2]
             q("#latency-line", Static).update(Text.assemble(
