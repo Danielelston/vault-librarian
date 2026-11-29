@@ -165,7 +165,7 @@ def _shown(value: Any) -> str:
     return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
 
 
-Outcome = Literal["applied", "rejected", "skipped", "failed"]
+Outcome = Literal["applied", "rejected", "skipped", "parked", "kept", "failed"]
 
 
 def outcome(values: dict[str, Any]) -> tuple[Outcome, str]:
@@ -178,6 +178,10 @@ def outcome(values: dict[str, Any]) -> tuple[Outcome, str]:
         return "failed", f"not applied: {values['apply_error']}"
     if values.get("decision") == "reject":
         return "rejected", "rejected"
+    if values.get("decision") == "park":
+        return "parked", "parked: left out of batches until it changes or the snooze ends"
+    if values.get("decision") == "keep":
+        return "kept", "kept as it is: recorded as reviewed, nothing written"
     return "skipped", "skipped"
 
 

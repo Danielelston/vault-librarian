@@ -243,11 +243,12 @@ The Inbox page (`1`, or `librarian inbox` to go straight there) is where notes a
 on the left, each marked with its state. The note on screen shows the proposed change above the note's own
 text.
 
-- **Answers are marked first, then submitted.** `a` approve, `r` reject and `s` skip mark the note and
-  move to the next one. Nothing is sent until you press **`ctrl+s`**, which submits every marked note.
+- **Answers are marked first, then submitted.** `a` approve, `r` reject, `s` skip, `p` park and (for a
+  note made in place) `k` keep as is mark the note and move to the next one. Nothing is sent until you press **`ctrl+s`**, which submits every marked note.
   Until then you can change your mind: the same key again unmarks, and another key replaces the mark.
   Approve is greyed out while the proposal has errors. A marked note's icon shows your choice (`✓`, `✗`,
-  `–`), and the bottom of the list counts what is marked, what is done and what is still open.
+  `–`, `⏸`, `=`), and the bottom of the list counts what is marked, what is done (applied, rejected,
+  skipped, parked, kept) and what is still open.
 - **Rerun** (`ctrl+r`) forgets the note's proposal in this batch and asks the model again, re-reading
   the note (useful after you change it). It works on any note not yet applied.
 - **Edit** (`e`) opens a form instead of the one-line edit. It is sent straight away, because an edit
@@ -333,6 +334,8 @@ filed or checked (path, size, modified time, body hash; notes are never marked),
 with it in a few tens of milliseconds. A note it has never seen shows on home as *made in place* and joins
 the Inbox page, marked with its folder. Its proposal **keeps it where you put it**; if the agent would put
 it elsewhere, that shows as a suggestion, and an edit moves it. Approving writes the frontmatter in place.
+**Keep as is** (`k`) accepts the note as you wrote it: nothing is written to it, and the ledger records it
+as reviewed, so it does not come back.
 Notes moved or edited by hand keep their status. The first run records every note already in the vault
 as a baseline, so only notes made from then on count.
 

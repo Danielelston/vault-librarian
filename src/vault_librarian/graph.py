@@ -85,7 +85,7 @@ class State(TypedDict, total=False):
     source_sha: str  # the file as proposed; apply refuses if it changed since
     edited: bool  # the current draft came from a human edit
     keep_folder: str  # a note made in place: propose keeping it here (a move is only suggested)
-    decision: str  # approve / reject / skip
+    decision: str  # approve / reject / skip / park / keep (only approve goes on to apply)
     applied: dict[str, Any]  # the undo-log entry, once written
     apply_error: str
     # related links

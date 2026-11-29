@@ -414,7 +414,8 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         app.stop_all()  # however the app ended, let a step in progress (an apply) finish
     if result is None:
         return
-    counts = {k: result.counts.get(k, 0) for k in ("applied", "rejected", "skipped", "failed")}
+    counts = {k: result.counts.get(k, 0)
+              for k in ("applied", "rejected", "skipped", "parked", "kept", "failed")}
     if result.unfinished:
         typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
                    f"{result.batch} (or open vlib and press 1)")
