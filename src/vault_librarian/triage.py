@@ -216,6 +216,13 @@ def forget(graph, batch: str, note_path: str) -> None:
     graph.checkpointer.delete_thread(_config(batch, note_path)["configurable"]["thread_id"])
 
 
+def discard(vault: Vault, batch: str, paths: list[str]) -> None:
+    """Forget a batch's paused proposals (nothing was written for them)."""
+    with open_checkpointer(vault) as saver:
+        for path in paths:
+            saver.delete_thread(_config(batch, path)["configurable"]["thread_id"])
+
+
 def advance(
     graph,
     batch: str,

@@ -1,11 +1,13 @@
-"""`librarian tui`: triage in a terminal UI.
+"""The Inbox page of the TUI: triage with a note preview, an edit form and propose-ahead.
 
 A front end only. It builds the same answers the `triage` prompt does and hands them to
 `triage.advance()`; approval, validation, checks and the single write path stay in the graph. Graph
 calls run on one `Runner` thread, so the next note is proposed while you review this one.
+
+The page lives in the app from `home.py`. Messages from the runner thread go to the app (always
+running) which hands them to the page, so a page can be prepared before it is first shown.
 """
 
-import threading
 from collections import Counter
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -17,12 +19,11 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.suggester import SuggestFromList
 from textual.widgets import (
     Button,
     Footer,
-    Header,
     Input,
     Label,
     ListItem,
@@ -92,22 +93,40 @@ class Result:
 
 
 class Stepped(Message):
-    """A graph call finished on the runner thread."""
+    """A graph call finished on the runner thread. Posted to the app, handed to `page`."""
 
-    def __init__(self, path: str, future: Future) -> None:
+    def __init__(self, page: "InboxScreen", path: str, future: Future) -> None:
         super().__init__()
+        self.page = page
         self.path = path
         self.future = future
 
 
 class Stopped(Message):
-    """The runner thread has finished; safe to exit."""
+    """The runner threads have finished; safe to exit."""
 
 
 class RunnerReady(Message):
-    def __init__(self, error: BaseException | None) -> None:
+    def __init__(self, page: "InboxScreen", error: BaseException | None) -> None:
         super().__init__()
+        self.page = page
         self.error = error
+
+
+PAGES = (("1", "inbox", "Inbox"), ("2", "history", "History"), ("3", "index", "Index"),
+         ("4", "audit", "Audit"))
+
+
+def page_bar(current: str, detail: str = "") -> Text:
+    """The line at the top of every page: where you are and where the number keys go."""
+    out = Text.assemble(("vault-librarian  ", "bold"), ("0 ", "bold yellow"))
+    out.append("Home", "reverse" if current == "home" else "")
+    for key, name, title in PAGES:
+        out.append(" · ", "dim")
+        out.append(f"{key} ", "bold yellow").append(title, "reverse" if current == name else "")
+    if detail:
+        out.append(f"    {detail}", "dim")
+    return out
 
 
 def folder_level(folders: tuple[str, ...] | list[str], typed: str) -> tuple[str, list[str]]:
@@ -280,15 +299,16 @@ class EditScreen(ModalScreen[dict[str, Any] | None]):
         self.action_save()
 
 
-class TriageApp(App[Result]):
-    TITLE = "vault-librarian"
-    CSS = """
-    #side { width: 42; border-right: solid $panel; }
-    #queue { height: 1fr; }
-    #tally { height: auto; padding: 1 1 0 1; border-top: solid $panel; }
-    #review { padding: 0 1; }
-    #proposal { height: auto; max-height: 50%; padding-bottom: 1; border-bottom: solid $panel; }
-    #body { height: 1fr; }
+class InboxScreen(Screen):
+    DEFAULT_CSS = """
+    InboxScreen #bar { height: 1; padding: 0 1; background: $panel; }
+    InboxScreen #side { width: 42; border-right: solid $panel; }
+    InboxScreen #queue { height: 1fr; }
+    InboxScreen #tally { height: auto; padding: 1 1 0 1; border-top: solid $panel; }
+    InboxScreen #review { padding: 0 1; }
+    InboxScreen #proposal { height: auto; max-height: 50%; padding-bottom: 1;
+                            border-bottom: solid $panel; }
+    InboxScreen #body { height: 1fr; }
     EditScreen { align: center middle; }
     #form { width: 90; height: auto; max-height: 95%; padding: 0 2; border: thick $primary;
             background: $surface; }
@@ -307,7 +327,6 @@ class TriageApp(App[Result]):
         Binding("s", "answer('skip')", "Skip"),
         Binding("ctrl+s", "submit", "Submit marked"),
         Binding("ctrl+r", "rerun", "Rerun"),
-        Binding("q", "quit_batch", "Quit (pause)"),
     ]
 
     def __init__(
@@ -328,12 +347,14 @@ class TriageApp(App[Result]):
         self.current = 0
         self.ready = False
         self.closing = False
-        self.quit_armed = False  # q pressed once with marked notes not submitted
+        self.started = False
+        self.shown = False  # composed and on screen at least once (is_mounted lags in on_mount)
+        self.start_error: str | None = None
 
     # ---- layout ------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Static(self._bar(), id="bar")
         with Horizontal():
             rows = [ListItem(Label(self._row(it)), id=f"n{i}") for i, it in enumerate(self.items)]
             with Vertical(id="side"):
@@ -345,19 +366,32 @@ class TriageApp(App[Result]):
                     yield Markdown("", id="note")
         yield Footer()
 
-    def on_mount(self) -> None:
-        self.sub_title = f"batch {self.batch} · {len(self.items)} note(s)"
-        self.query_one("#proposal", Static).update("starting: loading the index and model…")
+    def _bar(self) -> Text:
+        return page_bar("inbox", f"batch {self.batch} · {len(self.items)} note(s)")
+
+    def start(self, app: App) -> None:
+        """Start the graph thread (index, checkpoints). Safe before the page is first shown:
+        nothing is proposed until it is."""
+        if self.started:
+            return
+        self.started = True
+        self._post_to = app  # the runner thread posts here; the app is always running
         self.runner.start().add_done_callback(
-            lambda f: self.post_message(RunnerReady(f.exception()))
+            lambda f: app.post_message(RunnerReady(self, f.exception()))
         )
 
-    def on_unmount(self) -> None:
-        self.runner.stop(timeout=0)
+    def on_mount(self) -> None:
+        self.shown = True
+        self.start(self.app)
+        for item in self.items:
+            self._refresh_row(item)
+        self._show()
+        self._schedule()
 
-    def on_runner_ready(self, message: RunnerReady) -> None:
-        if message.error is not None:
-            self.exit(self._result(), return_code=1, message=f"could not start: {message.error}")
+    def runner_ready(self, error: BaseException | None) -> None:
+        if error is not None:
+            self.start_error = f"could not start: {type(error).__name__}: {error}"
+            self._show()
             return
         self.ready = True
         self._show()
@@ -376,13 +410,14 @@ class TriageApp(App[Result]):
 
     def _submit(self, item: Item, priority: int, fn) -> None:
         item.future = self.runner.submit(priority, fn)
-        item.future.add_done_callback(lambda f: self.post_message(Stepped(item.path, f)))
+        app = self._post_to
+        item.future.add_done_callback(lambda f: app.post_message(Stepped(self, item.path, f)))
         self._refresh_row(item)
 
     def _schedule(self) -> None:
         """Start the note on screen if needed, then propose at most one note ahead of it."""
-        if not self.ready or self.closing:
-            return
+        if not self.ready or self.closing or not self.shown:
+            return  # prepared in the background: propose nothing until the page is shown
         if self.items and self.items[self.current].state == "new":
             self._start(self.current, NOW)
         if any(it.state == "proposing" for n, it in enumerate(self.items) if n != self.current):
@@ -394,7 +429,7 @@ class TriageApp(App[Result]):
         if ahead is not None:
             self._start(ahead, AHEAD)
 
-    def on_stepped(self, message: Stepped) -> None:
+    def stepped(self, message: Stepped) -> None:
         i = next(n for n, it in enumerate(self.items) if it.path == message.path)
         item = self.items[i]
         if message.future is not item.future or message.future.cancelled():
@@ -424,7 +459,10 @@ class TriageApp(App[Result]):
         order = list(range(self.current + 1, len(self.items))) + list(range(self.current))
         for n in order:
             if self.items[n].state not in FINISHED and self.items[n].staged is None:
-                self.query_one("#queue", ListView).index = n
+                if self.shown:
+                    self.query_one("#queue", ListView).index = n
+                else:
+                    self.current = n
                 return
 
     # ---- view --------------------------------------------------------
@@ -460,17 +498,23 @@ class TriageApp(App[Result]):
         return out
 
     def _refresh_row(self, item: Item) -> None:
+        if not self.shown:
+            return
         i = self.items.index(item)
         self.query_one(f"#n{i} Label", Label).update(self._row(item))
         self.query_one("#tally", Static).update(self._tally())
         self.refresh_bindings()
 
     def _show(self) -> None:
-        if not self.items:
+        if not self.items or not self.shown:
             return
         item = self.items[self.current]
         out = Text.assemble((item.path, "bold"), "  ", (item.state, MARK[item.state][1]), "\n")
-        if item.state in ("new", "proposing"):
+        if self.start_error:
+            out.append(self.start_error, "red")
+        elif not self.ready:
+            out.append("starting: loading the index and model…", "cyan")
+        elif item.state in ("new", "proposing"):
             out.append("proposing…", "cyan")
         elif item.state == "working":
             out.append("working…", "cyan")
@@ -506,12 +550,8 @@ class TriageApp(App[Result]):
     # ---- actions -----------------------------------------------------
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if isinstance(self.screen, EditScreen):
-            return False
-        if action == "quit_batch":
-            return True
         if action == "submit":
-            return self._marked() > 0 or None
+            return self.marked() > 0 or None
         if action == "rerun":
             return bool(self.items) and self.items[self.current].state in RERUNNABLE or None
         if not self.items:
@@ -529,7 +569,7 @@ class TriageApp(App[Result]):
         if item.state not in WAITING or (action == "approve" and not can_approve(item.pending)):
             return
         item.staged = None if item.staged == action else action
-        self.quit_armed = False
+        self.app.quit_armed = False
         self._refresh_row(item)
         if item.staged:
             self._next_open()
@@ -541,7 +581,7 @@ class TriageApp(App[Result]):
             if item.staged and item.state in WAITING:
                 answer, item.staged = {"action": item.staged}, None
                 self._send(item, answer)
-        self.quit_armed = False
+        self.app.quit_armed = False
         self._show()
 
     def action_rerun(self) -> None:
@@ -559,7 +599,7 @@ class TriageApp(App[Result]):
         self._submit(item, NOW, rerun)
         self._show()
 
-    def _marked(self) -> int:
+    def marked(self) -> int:
         return sum(1 for it in self.items if it.staged and it.state in WAITING)
 
     def action_edit(self) -> None:
@@ -572,41 +612,14 @@ class TriageApp(App[Result]):
                 item.staged = None  # a changed proposal needs a fresh decision
                 self._send(item, {"action": "edit", "edits": edits})
 
-        self.push_screen(EditScreen(item.pending, self.facts, self.vault), done)
+        self.app.push_screen(EditScreen(item.pending, self.facts, self.vault), done)
 
     def _send(self, item: Item, answer: dict[str, Any]) -> None:
         item.state, item.answered = "working", True
         self._submit(item, NOW, lambda g: self._advance(g, item, answer))
         self._show()
 
-    async def action_quit(self) -> None:  # ctrl+q: pause the same way, never cut a step short
-        self.action_quit_batch()
-
-    def action_quit_batch(self) -> None:
-        if self.closing:
-            return
-        marked = self._marked()
-        if marked and not self.quit_armed:
-            self.quit_armed = True
-            self.notify(
-                f"{marked} marked note(s) not submitted: ctrl+s to submit, or q again to quit "
-                "without them (they stay paused).",
-                severity="warning",
-            )
-            return
-        self.closing = True
-        self.query_one("#proposal", Static).update("pausing: finishing the step in progress…")
-
-        def shutdown() -> None:
-            self.runner.stop()  # waits for a running model call; nothing is left half-done
-            self.post_message(Stopped())
-
-        threading.Thread(target=shutdown, name="librarian-stop", daemon=True).start()
-
-    def on_stopped(self, message: Stopped) -> None:
-        self.exit(self._result())
-
-    def _result(self) -> Result:
+    def result(self) -> Result:
         result = Result(self.batch)
         for item in self.items:
             if item.state in FINISHED:

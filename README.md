@@ -60,7 +60,7 @@ uv run librarian doctor              # checks the vault, conventions doc, Ollama
 ollama pull qwen3:8b && ollama pull nomic-embed-text
 uv run librarian survey > draft.md   # no conventions doc yet? draft one from your vault (see below)
 uv run librarian propose             # dry run: proposals for the Inbox, nothing written
-uv run librarian tui                 # file Inbox notes with your approval, in a terminal UI
+uv run librarian                     # the terminal UI: home screen, then 1 for the Inbox
 uv run librarian triage              # the same at a line prompt (scriptable)
 uv run librarian undo                # reverse the last change
 ```
@@ -77,7 +77,8 @@ All commands:
 | `survey` | no | Print a draft conventions doc built from your folders, types and tags |
 | `list-inbox` | no | List notes waiting in `Inbox/` |
 | `propose [PATHS]` | no | Dry-run proposals for the Inbox or the given notes |
-| `tui [PATHS]` | **yes, with approval** | Triage in a terminal UI. `--batch ID` resumes a paused batch |
+| *(no command)* | **yes, with approval** | The terminal UI: a home screen with what needs attention, and its pages |
+| `inbox [PATHS]` | **yes, with approval** | The terminal UI on its Inbox page. `--batch ID` resumes a batch (`tui` is the old name) |
 | `triage [PATHS]` | **yes, with approval** | Propose, ask, apply at a line prompt. `--batch ID` resumes a paused batch |
 | `undo` | yes | Reverse the last change (`--last N`, `--batch ID`) |
 | `history` | no | Applied and undone changes |
@@ -193,7 +194,25 @@ only elsewhere. For example, `Resources/Vault | todo | | - | -` files a note in 
 
 ### Terminal UI
 
-`librarian tui` is the same triage in a terminal UI. Inbox notes are listed on the left, each marked with
+`librarian` (or `vlib`) with no command opens the terminal UI on a **home screen**. It shows what
+needs attention and never calls the model, so it opens at once:
+
+- **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
+  resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
+  `3` Index (stale notes, folders not yet indexed), `4` Audit (planned). `0` (or `h`, `esc`) returns home.
+- **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
+  proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
+- **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
+  notes have waited, how often proposals are taken as proposed / edited / rejected, whether the model's
+  confidence predicts that, where filed notes went, eval accuracy per run, and proposal time. They read
+  the librarian's own logs in `<vault>/.librarian/` and saved `eval` results.
+- **Health** along the bottom: the model, conventions doc, private folders and free GPU memory, plus any
+  other `doctor` check that is failing.
+
+While home is shown, the Inbox page opens its index and checkpoints in the background, so `1` is quick.
+Nothing is proposed until you open it.
+
+The Inbox page (`1`, or `librarian inbox` to go straight there) is the same triage in a terminal UI. Inbox notes are listed on the left, each marked with
 its state. The note on screen shows the proposed change above the note's own text.
 
 - **Answers are marked first, then submitted.** `a` approve, `r` reject and `s` skip mark the note and
@@ -211,9 +230,9 @@ its state. The note on screen shows the proposed change above the note's own tex
   types, and related links are checkboxes. Existing tags are shown and always kept.
 - **The next note is proposed while you read this one**, so you usually don't wait for the model.
   Proposing never writes; only an approve does. One note at a time is proposed ahead.
-- **Quit** (`q`) asks for a second `q` if notes are marked but not submitted. It waits for a step
-  already running, then pauses the batch and prints the
-  `librarian tui --batch ID` that resumes it. `triage --batch ID` resumes the same batch at the prompt.
+- **Quit** (`q`, from any page) asks for a second `q` if notes are marked but not submitted. It waits
+  for a step already running, then pauses the batch and prints the `librarian inbox --batch ID` that
+  resumes it (or open the UI and press `1`). `triage --batch ID` resumes the same batch at the prompt.
 
 It runs local models only. The UI never writes: it sends your answers to the same approval graph as
 `triage`, so the safety rules above hold unchanged.

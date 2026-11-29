@@ -315,58 +315,87 @@ def triage(
     _summary(counts, batch)
 
 
-@app.command()
-def tui(
-    paths: Annotated[
-        list[str] | None,
-        typer.Argument(help="Vault-relative note paths. Default: the Inbox."),
-    ] = None,
-    batch: Annotated[
-        str | None, typer.Option(help="Resume this batch (paused notes continue where they were).")
-    ] = None,
-) -> None:
-    """Triage in a terminal UI: see the note, edit with real choices, the next note proposed ahead.
+@app.callback(invoke_without_command=True)
+def main(ctx: typer.Context) -> None:
+    """File and link notes in an Obsidian vault, with human approval. No command: open the TUI."""
+    if ctx.invoked_subcommand is None:
+        _run_tui("home")
 
-    Same approval and undo as `triage`. Keys: a approve, e edit, r reject, s skip, q quit (pause).
+
+Paths = Annotated[
+    list[str] | None, typer.Argument(help="Vault-relative note paths. Default: the Inbox.")
+]
+BatchOpt = Annotated[
+    str | None,
+    typer.Option(help="Resume this batch. Default: the newest paused batch, else a new one."),
+]
+
+
+@app.command()
+def inbox(paths: Paths = None, batch: BatchOpt = None) -> None:
+    """Open the TUI on its Inbox page: triage with a note preview, an edit form and propose-ahead.
+
+    Same approval and undo as `triage`. Keys: a/r/s mark, ctrl+s submit, e edit, ctrl+r rerun,
+    h home, q quit (pauses the batch).
     """
-    from vault_librarian.config import make_model
-    from vault_librarian.graph import build_graph
-    from vault_librarian.triage import new_batch_id, open_checkpointer
-    from vault_librarian.tui import TriageApp
+    _run_tui("inbox", batch=batch, targets=list(paths) if paths else None)
+
+
+@app.command(hidden=True)
+def tui(paths: Paths = None, batch: BatchOpt = None) -> None:
+    """Old name of `inbox`."""
+    _run_tui("inbox", batch=batch, targets=list(paths) if paths else None)
+
+
+def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = None) -> None:
+    from vault_librarian.home import Context, FirstRunApp, LibrarianApp
 
     s = Settings()
     if s.cloud:
-        typer.echo("tui runs local models only; use `librarian triage` for a cloud run.", err=True)
+        typer.echo("The TUI runs local models only; use `vlib triage` for a cloud run.", err=True)
         raise typer.Exit(code=1)
-    vault = _vault(s)
-    targets = list(paths or [n.path for n in vault.inbox()])
-    if not targets:
-        typer.echo("Nothing to triage: the Inbox is empty.")
+    if s.vault_root is None:
+        FirstRunApp(lambda: run_checks(Settings())).run()
         return
-    batch = batch or new_batch_id()
-    log = _activity(s, vault)
+    vault = _vault(s)
+    app_ref: list[LibrarianApp] = []
 
-    def setup(stack: ExitStack):  # runs on the TUI's graph thread, which then owns all of it
-        saver = stack.enter_context(open_checkpointer(vault))
-        say = lambda m: app.call_from_thread(app.notify, m)  # noqa: E731
-        index = _open_index(s, vault, stack, echo=say)
-        return build_graph(make_model(s), vault, approval=True, checkpointer=saver, index=index)
+    def setup():  # a fresh Inbox session's graph setup, run on that session's graph thread
+        from vault_librarian.config import make_model
+        from vault_librarian.graph import build_graph
+        from vault_librarian.triage import open_checkpointer
 
-    app = TriageApp(vault, targets, batch, setup, log=log)
+        def run(stack: ExitStack):
+            saver = stack.enter_context(open_checkpointer(vault))
+            app = app_ref[0]
+            say = lambda m: app.call_from_thread(app.notify, m)  # noqa: E731
+            index = _open_index(s, vault, stack, echo=say)
+            return build_graph(make_model(s), vault, approval=True, checkpointer=saver, index=index)
+
+        return run
+
+    from vault_librarian.activity import ActivityLog
+
+    ctx = Context(
+        vault=vault,
+        setup=setup,
+        log=ActivityLog.for_vault(vault, model=s.chat_model),
+        eval_dirs=[vault.root / ".librarian" / "eval", Path(".librarian/eval").resolve()],
+        checks=lambda: run_checks(Settings()),
+    )
+    app = LibrarianApp(ctx, start=start, batch=batch, targets=targets)
+    app_ref.append(app)
     try:
         result = app.run()
     finally:
-        app.runner.stop()  # however the app ended, let a step in progress (an apply) finish
-    if result is None:  # interrupted before the app could report
-        typer.echo(f"Resume with: librarian tui --batch {batch}")
-        raise typer.Exit(code=1)
+        app.stop_all()  # however the app ended, let a step in progress (an apply) finish
+    if result is None:
+        return
     counts = {k: result.counts.get(k, 0) for k in ("applied", "rejected", "skipped", "failed")}
     if result.unfinished:
-        typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: "
-                   f"librarian tui --batch {batch}")
-    _summary(counts, batch)
-    if app.return_code:
-        raise typer.Exit(code=app.return_code)
+        typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
+                   f"{result.batch} (or open vlib and press 1)")
+    _summary(counts, result.batch)
 
 
 def _activity(s: Settings, vault: Vault):

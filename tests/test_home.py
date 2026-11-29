@@ -1,0 +1,239 @@
+"""The home screen and navigation, headless, on a copied fixture vault and a scripted model."""
+
+import asyncio
+from contextlib import ExitStack
+
+import pytest
+from langchain_core.messages import AIMessage
+from typer.testing import CliRunner
+
+from fakes import FakeModel
+from test_approval import GOOD
+from test_tui import (
+    NOTE,
+    OTHER,
+    context,
+    copy_vault,
+    until,
+)
+from test_writer import snapshot
+from vault_librarian import stats
+from vault_librarian.cli import app as cli
+from vault_librarian.graph import build_graph
+from vault_librarian.home import ConfirmScreen, HomeScreen, LibrarianApp
+from vault_librarian.triage import advance, open_checkpointer
+from vault_librarian.tui import InboxScreen
+
+
+@pytest.fixture
+def vault(tmp_path):
+    return copy_vault(tmp_path / "vault")
+
+
+def fake(*drafts):
+    return FakeModel(investigate=[AIMessage(content="ready")] * 5, decide=list(drafts))
+
+
+def home_app(vault, model):
+    def setup(stack):
+        saver = stack.enter_context(open_checkpointer(vault))
+        return build_graph(model, vault, approval=True, checkpointer=saver)
+
+    return LibrarianApp(context(vault, setup))
+
+
+def drive(app, script, size=(130, 44)):
+    async def main():
+        async with app.run_test(size=size) as pilot:
+            await script(pilot)
+            if app.is_running:
+                await pilot.press("q")
+                await until(pilot, lambda: not app.is_running)
+        return app.return_value
+
+    return asyncio.run(main())
+
+
+def text(app, selector):
+    return str(app.screen.query_one(selector).render())
+
+
+async def loaded(pilot, app):
+    await until(pilot, lambda: isinstance(app.screen, HomeScreen)
+                and "waiting" in text(app, "#inbox-line"))
+
+
+def test_home_opens_without_asking_the_model(vault):
+    model = fake()
+    app = home_app(vault, model)
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        assert "3 waiting" in text(app, "#inbox-line")
+        assert "none paused" in text(app, "#batches-line")
+        assert "no index yet" in text(app, "#index-line")
+        await until(pilot, lambda: app.inbox is not None and app.inbox.ready)  # warmed
+        await pilot.pause(0.1)
+        assert model.decider.calls == 0  # warming opens the graph thread, proposes nothing
+        assert all(it.state == "new" for it in app.inbox.items)
+
+    assert drive(app, look) is None  # the Inbox was never opened: nothing to report
+
+
+def test_number_keys_move_between_pages_and_home_refreshes(vault):
+    before = snapshot(vault)
+    app = home_app(vault, fake(GOOD, GOOD, GOOD))
+
+    async def visit(pilot):
+        await loaded(pilot, app)
+        await pilot.press("2")
+        assert app.current_mode == "history"
+        await pilot.press("0", "1")
+        await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        await until(pilot, lambda: app.inbox.items[0].state == "ready")
+        await pilot.press("r", "ctrl+s")
+        await until(pilot, lambda: app.inbox.items[0].state == "rejected")
+        await pilot.press("escape")
+        await until(pilot, lambda: isinstance(app.screen, HomeScreen))
+        await until(pilot, lambda: "resumes batch" in text(app, "#inbox-line"))
+
+    result = drive(app, visit)
+    assert result.counts["rejected"] == 1 and result.unfinished >= 1
+    assert snapshot(vault) == before
+
+
+def test_one_resumes_the_newest_paused_batch_without_the_model(vault):
+    with ExitStack() as stack:
+        saver = stack.enter_context(open_checkpointer(vault))
+        graph = build_graph(fake(GOOD), vault, approval=True, checkpointer=saver)
+        advance(graph, "20261127-090000", NOTE)
+    model = fake(GOOD, GOOD)  # for the other Inbox notes only
+    app = home_app(vault, model)
+
+    async def resume(pilot):
+        await loaded(pilot, app)
+        assert "20261127-090000" in text(app, "#inbox-line")
+        await pilot.press("1")
+        await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        assert app.inbox.batch == "20261127-090000"
+        item = next(it for it in app.inbox.items if it.path == NOTE)
+        await until(pilot, lambda: item.state == "ready")
+
+        assert item.pending["draft"]["dest_folder"] == GOOD.dest_folder
+
+    drive(app, resume)
+    # NOTE came back from its checkpoint; the calls are the one note proposed ahead (the broken
+    # YAML note fails validation and is retried once).
+    assert model.decider.calls <= 2
+
+
+def test_discard_a_paused_batch_after_confirming(vault):
+    with ExitStack() as stack:
+        saver = stack.enter_context(open_checkpointer(vault))
+        graph = build_graph(fake(GOOD), vault, approval=True, checkpointer=saver)
+        advance(graph, "20261127-090000", NOTE)
+    before = snapshot(vault)
+    app = home_app(vault, fake())
+
+    async def discard(pilot):
+        await loaded(pilot, app)
+        await until(pilot, lambda: app.inbox is not None and app.inbox.ready)
+        await pilot.press("b", "x")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await until(pilot, lambda: "none paused" in text(app, "#batches-line"))
+
+    drive(app, discard)
+    assert stats.paused_batches(vault) == [] and snapshot(vault) == before
+
+
+def test_undo_the_newest_change_from_home(vault):
+    before = snapshot(vault)
+    app = home_app(vault, fake(GOOD, GOOD, GOOD))
+
+    async def apply_then_undo(pilot):
+        await loaded(pilot, app)
+        await pilot.press("1")
+        await until(pilot, lambda: app.inbox.items[0].state == "ready")
+        await pilot.press("a", "ctrl+s")
+        await until(pilot, lambda: app.inbox.items[0].state == "applied")
+        await pilot.press("h")
+        await until(pilot, lambda: "1 applied this week" in text(app, "#history-line"))
+        await pilot.press("u")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("n")  # changed my mind: nothing happens
+        await pilot.pause(0.1)
+        assert snapshot(vault) != before
+        await pilot.press("u", "y")
+        await until(pilot, lambda: "1 undone" in text(app, "#history-line"))
+
+    drive(app, apply_then_undo)
+    assert snapshot(vault) == before
+
+
+def test_large_screen_draws_the_charts(vault):
+    app = home_app(vault, fake())
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        assert app.screen.query_one("#col2").display  # the second chart column shows
+        assert "no decisions logged yet" in text(app, "#trust")
+        assert "no eval runs found" in text(app, "#eval-cols")
+
+    drive(app, look, size=(200, 50))
+
+
+def test_bare_command_opens_home_and_no_vault_opens_setup(monkeypatch, tmp_path):
+    from vault_librarian import home
+
+    opened = []
+    monkeypatch.setattr(home.FirstRunApp, "run", lambda self: opened.append("setup"))
+    monkeypatch.chdir(tmp_path)
+    r = CliRunner().invoke(cli, [])
+    assert r.exit_code == 0, r.output
+    assert opened == ["setup"]
+
+
+def test_quit_with_unsubmitted_marks_asks_again(vault):
+    app = home_app(vault, fake(GOOD, GOOD))
+
+    async def quit_twice(pilot):
+        await loaded(pilot, app)
+        await pilot.press("1")
+        await until(pilot, lambda: app.inbox.items[0].state == "ready")
+        await pilot.press("a", "q")
+        await pilot.pause(0.1)
+        assert app.is_running and app.quit_armed
+        await pilot.press("q")
+        await until(pilot, lambda: not app.is_running)
+
+    result = drive(app, quit_twice)
+    assert result.unfinished == 3 and OTHER in [it.path for it in app.inbox.items]
+
+
+def test_health_line_shows_model_conventions_private_and_gpu():
+    from vault_librarian.doctor import Check
+    from vault_librarian.home import health_line
+
+    good = [
+        Check("vault root", True, "/v"),
+        Check("conventions: Resources/Vault/Vault conventions.md", True, "found"),
+        Check("conventions: Resources/Vault/note structure.md", True, "found", required=False),
+        Check("private folders", True, "Private, Other"),
+        Check("hardware", True, "RTX 4070 Ti 12 GB (10.4 GB free); RAM 60 GB", required=False),
+        Check("suggested model", True, "qwen3:8b", required=False),
+        Check("ollama reachable", True, "3 model(s)"),
+        Check("ollama chat model", True, "qwen3:8b"),
+        Check("ollama embed model", True, "nomic-embed-text"),
+    ]
+    line = health_line(good).plain
+    assert line == ("health  ✓ ollama qwen3:8b   ✓ conventions   ✓ private: 2   "
+                    "✓ GPU 10.4 GB free")
+    bad = [*good[:2], Check("conventions: Resources/Vault/note structure.md", False, "missing",
+                            required=False), *good[3:6],
+           Check("ollama reachable", False, "ConnectError"),
+           Check("ollama embed model", False, "nomic-embed-text (not pulled)")]
+    line = health_line(bad).plain
+    assert "✗ ollama not reachable" in line and "⚠ conventions (note structure missing)" in line
+    assert "✗ ollama embed model: nomic-embed-text (not pulled)" in line
+    assert "index" not in line
