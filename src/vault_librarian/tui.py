@@ -131,6 +131,37 @@ def page_bar(current: str, detail: str = "") -> Text:
     return out
 
 
+class ConfirmScreen(ModalScreen[bool]):
+    """Yes or no, with what will happen spelled out."""
+
+    DEFAULT_CSS = """
+    ConfirmScreen { align: center middle; }
+    ConfirmScreen #box { width: 80; height: auto; padding: 1 2; border: thick $warning;
+                         background: $surface; }
+    ConfirmScreen #buttons { height: auto; margin-top: 1; }
+    """
+    BINDINGS = [Binding("y", "answer(True)", "Yes"), Binding("n,escape", "answer(False)", "No")]
+
+    def __init__(self, title: str, body: str | Text) -> None:
+        super().__init__()
+        self.title_text, self.body = title, body  # Text: shown as is, never read as markup
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="box"):
+            yield Label(Text(self.title_text, style="bold"))
+            yield Static(self.body)
+            with Horizontal(id="buttons"):
+                yield Button("Yes (y)", variant="warning", id="yes")
+                yield Button("No (n)", id="no")
+
+    def action_answer(self, yes: bool) -> None:
+        self.dismiss(yes)
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+
 def folder_level(folders: tuple[str, ...] | list[str], typed: str) -> tuple[str, list[str]]:
     """The folders to list under the folder field: one level of the tree, filtered by what is typed.
 

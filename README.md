@@ -202,6 +202,7 @@ needs attention and never calls the model, so it opens at once:
 - **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
   resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
   `3` Index (stale notes, folders not yet indexed), `4` Audit (planned), `p` Parked. `0` (or `h`, `esc`) returns home.
+  The History page (`2`) lists every change and undoes any of them (see below).
 - **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
   proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
 - **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
@@ -246,8 +247,21 @@ its state. The note on screen shows the proposed change above the note's own tex
   for a step already running, then pauses the batch and prints the `librarian inbox --batch ID` that
   resumes it (or open the UI and press `1`). `triage --batch ID` resumes the same batch at the prompt.
 
-It runs local models only. The UI never writes: it sends your answers to the same approval graph as
-`triage`, so the safety rules above hold unchanged.
+It runs local models only. The Inbox page never writes: it sends your answers to the same approval graph
+as `triage`, so the safety rules above hold unchanged.
+
+The History page (`2`) lists every applied change from the undo log, grouped by batch, newest first.
+Undone changes stay listed, struck through. The panel on the right shows the highlighted change: where
+the note came from and went, the frontmatter it changed (before → after) and the Related links it added.
+
+- **`u`** undoes the newest change, **`enter`** the highlighted change, or the whole batch when a batch
+  row is highlighted.
+- **`space`** marks a change (on a batch row, all of the batch); **`ctrl+s`** undoes everything marked,
+  across batches.
+- Every undo first asks, listing each note and where it goes back to. It runs the same undo as
+  `librarian undo`: the frontmatter is restored and the appended links removed, body edits made since
+  are kept, and a note whose frontmatter or links were edited since is left alone and reported. Undo
+  waits while the Inbox page is applying a change.
 
 ### Notes made in place, and parking
 

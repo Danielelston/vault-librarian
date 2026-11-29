@@ -21,15 +21,24 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Label, OptionList, Sparkline, Static
+from textual.widgets import Footer, OptionList, Sparkline, Static
 from textual.widgets.option_list import Option
 
 from vault_librarian import charts, intake, stats
 from vault_librarian.activity import ActivityLog
+from vault_librarian.history import HistoryPage
 from vault_librarian.models import ModelStatus
 from vault_librarian.runner import Runner, Setup
 from vault_librarian.triage import discard, new_batch_id
-from vault_librarian.tui import InboxScreen, Result, RunnerReady, Stepped, Stopped, page_bar
+from vault_librarian.tui import (
+    ConfirmScreen,
+    InboxScreen,
+    Result,
+    RunnerReady,
+    Stepped,
+    Stopped,
+    page_bar,
+)
 from vault_librarian.vault import CONVENTION_FILES, INBOX, Vault
 
 
@@ -277,37 +286,6 @@ def model_lines(status: ModelStatus, now: datetime) -> Text:
         out.append("\n")
     out.append("▸ in use · fit estimated from size + context", "dim")
     return out
-
-
-class ConfirmScreen(ModalScreen[bool]):
-    """Yes or no, with what will happen spelled out."""
-
-    DEFAULT_CSS = """
-    ConfirmScreen { align: center middle; }
-    ConfirmScreen #box { width: 80; height: auto; padding: 1 2; border: thick $warning;
-                         background: $surface; }
-    ConfirmScreen #buttons { height: auto; margin-top: 1; }
-    """
-    BINDINGS = [Binding("y", "answer(True)", "Yes"), Binding("n,escape", "answer(False)", "No")]
-
-    def __init__(self, title: str, body: str) -> None:
-        super().__init__()
-        self.title_text, self.body = title, body
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="box"):
-            yield Label(Text(self.title_text, style="bold"))
-            yield Static(self.body)
-            with Horizontal(id="buttons"):
-                yield Button("Yes (y)", variant="warning", id="yes")
-                yield Button("No (n)", id="no")
-
-    def action_answer(self, yes: bool) -> None:
-        self.dismiss(yes)
-
-    @on(Button.Pressed)
-    def _pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "yes")
 
 
 # ---- home ----------------------------------------------------------------------------
@@ -720,6 +698,10 @@ class HomeScreen(Screen):
         if not self.history or not self.history.recent:
             self.notify("Nothing to undo.")
             return
+        if self.app.applying():
+            self.notify("The Inbox page is applying a change; undo when it has finished.",
+                        severity="warning")
+            return
         e = self.history.recent[0]
 
         def done(yes: bool) -> None:
@@ -758,9 +740,6 @@ class PlannedPage(Screen):
 
 
 PLANNED = {
-    "history": "History and undo are coming to this page.\n\nFor now: `vlib history` lists applied "
-               "changes, `vlib undo` reverses the newest (or --batch ID), and home's `u` undoes "
-               "the newest after asking.",
     "index": "Index and folders are coming to this page: what is stale, new folders, and updating "
              "with progress.\n\nFor now: `vlib index` brings the related-notes index up to date.",
     "audit": "Audit is coming to this page: types and tags of notes the librarian has not "
@@ -797,6 +776,8 @@ class LibrarianApp(App[Result | None]):
 
     def on_mount(self) -> None:
         self.add_mode("home", lambda: HomeScreen(self.ctx))
+        self.add_mode("history", lambda: HistoryPage(self.ctx.vault, self.ctx.now,
+                                                    busy=self.applying))
         for name, text in PLANNED.items():
             self.add_mode(name, lambda name=name, text=text: PlannedPage(name, text))
         if self.first == "inbox":
@@ -804,6 +785,10 @@ class LibrarianApp(App[Result | None]):
         else:
             self.switch_mode("home")
             self.call_after_refresh(self._warm)
+
+    def applying(self) -> bool:
+        """True while the Inbox page has a note being applied: undo waits for it."""
+        return self.inbox is not None and any(i.state == "working" for i in self.inbox.items)
 
     # ---- inbox sessions ------------------------------------------------
 
