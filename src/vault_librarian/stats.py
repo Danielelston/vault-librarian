@@ -1,4 +1,5 @@
-"""Numbers for the home screen, from cheap reads only: no model, no embedding, no note bodies.
+"""Numbers for the home screen, from cheap reads only: no model, no embedding. The only note bodies
+read are the Inbox's, for a one-line preview each.
 
 Sources: the Inbox listing and file times, the undo log, the activity logs, the checkpoint and
 index databases (opened read-only) and saved eval results. Everything takes `now` so tests are
@@ -48,17 +49,37 @@ def per_day(times: Iterable[datetime], now: datetime, days: int = DAYS) -> list[
 
 
 @dataclass
+class Waiting:
+    path: str
+    title: str
+    days: float  # since the file last changed
+    snippet: str  # the first line of text that is not the title
+
+
+@dataclass
 class InboxStats:
     waiting: int
     ages: list[tuple[str, int]]  # (bucket, notes)
     arrived: list[int]  # per day, last DAYS days
+    notes: list[Waiting] = field(default_factory=list)  # oldest first
+
+
+def _snippet(body: str, title: str) -> str:
+    for line in body.splitlines():
+        line = line.strip().lstrip("-*>").strip()
+        if line and not line.startswith("#") and line != title and not line.startswith("```"):
+            return line
+    return ""
 
 
 def inbox_stats(vault: Vault, log: ActivityLog, now: datetime) -> InboxStats:
-    notes = [vault.resolve(n.path) for n in vault.inbox()]
+    inbox = vault.inbox()
+    notes = [vault.resolve(n.path) for n in inbox]
     ages = Counter()
-    for p in notes:
+    waiting = []
+    for note, p in zip(inbox, notes, strict=True):
         days = (now - datetime.fromtimestamp(p.stat().st_mtime)).total_seconds() / 86400
+        waiting.append(Waiting(note.path, note.title, days, _snippet(note.body, note.title)))
         for name, limit in AGE_BUCKETS:
             if limit is None or days < limit:
                 ages[name] += 1
@@ -74,6 +95,7 @@ def inbox_stats(vault: Vault, log: ActivityLog, now: datetime) -> InboxStats:
         waiting=len(notes),
         ages=[(name, ages[name]) for name, _ in AGE_BUCKETS],
         arrived=per_day([t for t in arrivals if t], now),
+        notes=sorted(waiting, key=lambda w: -w.days),
     )
 
 
@@ -309,3 +331,61 @@ def eval_runs(dirs: Iterable[Path], last: int = 6) -> list[EvalRun]:
             )
     runs.sort(key=lambda r: r.date)
     return runs[-last:]
+
+
+# ---- activity timeline -------------------------------------------------------------
+
+
+@dataclass
+class Event:
+    time: datetime
+    kind: str  # arrived, proposed, approved, edited, rejected, skipped, failed, applied, undone
+    name: str  # the note's file name
+    detail: str = ""  # where it went, or the proposal's confidence and time
+
+
+def _name(path: str) -> str:
+    return path.rsplit("/", 1)[-1].removesuffix(".md")
+
+
+def activity(vault: Vault, log: ActivityLog, limit: int = 200) -> list[Event]:
+    """What happened, newest first: Inbox arrivals, proposals, decisions, applies and undos.
+
+    An approve is shown once: by its decision when one was logged, else (changes made before the
+    activity log existed) by its undo-log entry."""
+    events: list[Event] = []
+    for r in log.records(INBOX):
+        if r.get("event") == "arrived" and (t := _time(r.get("time"))):
+            events.append(Event(t, "arrived", _name(r.get("path", ""))))
+    decided: set[tuple[str, str]] = set()
+    for r in log.records(DECISIONS):
+        t = _time(r.get("time"))
+        if t is None:
+            continue
+        name = _name(r.get("path", ""))
+        if r.get("event") == "proposed":
+            conf, secs = r.get("confidence"), r.get("seconds")
+            info = f"{conf:.2f}, {secs:.0f}s" if isinstance(conf, int | float) and secs else ""
+            events.append(Event(t, "proposed", name, f"{r.get('folder') or '?'}  ({info})"))
+            continue
+        decided.add((r.get("batch", ""), r.get("path", "")))
+        decision, outcome = r.get("decision"), r.get("outcome")
+        if outcome == "failed":
+            kind = "failed"
+        elif decision == "approve":
+            kind = "edited" if r.get("edited") else "approved"
+        else:
+            kind = {"reject": "rejected", "skip": "skipped"}.get(decision, str(decision))
+        events.append(Event(t, kind, name, "" if kind == "skipped" else r.get("folder") or ""))
+    records = UndoLog.for_vault(vault).records()
+    by_id = {r["id"]: r for r in records if "id" in r}
+    for r in records:
+        t = _time(r.get("time"))
+        if t is None:
+            continue
+        if "undo" in r and (entry := by_id.get(r["undo"])):
+            events.append(Event(t, "undone", _name(entry["dst"]), entry["src"].rsplit("/", 1)[0]))
+        elif "id" in r and (r.get("batch", ""), r.get("src", "")) not in decided:
+            events.append(Event(t, "applied", _name(r["dst"]), r["dst"].rsplit("/", 1)[0]))
+    events.sort(key=lambda e: e.time, reverse=True)
+    return events[:limit]

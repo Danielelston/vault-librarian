@@ -144,3 +144,37 @@ def test_eval_runs_skip_v2_and_duplicates(tmp_path):
     runs = stats.eval_runs([a, b, tmp_path / "missing"])
     assert [(r.date, r.folder, r.cloud) for r in runs] == [("20261123", 70, False),
                                                           ("20261125", 92, True)]
+
+
+def test_inbox_lists_waiting_notes_oldest_first_with_a_snippet(vault):
+    for path, days in (("Inbox/loose idea.md", 5), ("Inbox/already tagged.md", 1),
+                       ("Inbox/broken yaml.md", 2)):
+        t = (NOW - timedelta(days=days)).timestamp()
+        os.utime(vault.resolve(path), (t, t))
+    s = stats.inbox_stats(vault, ActivityLog.for_vault(vault), NOW)
+    first = s.notes[0]
+    assert first.path == "Inbox/loose idea.md" and first.title == "Loose idea"
+    assert first.snippet == "A quick thought with no frontmatter."  # not the title line
+
+
+def test_activity_newest_first_and_each_approve_once(vault):
+    log = ActivityLog.for_vault(vault)
+    t0 = NOW - timedelta(hours=3)
+    write(log, INBOX, [{"event": "arrived", "path": "Inbox/a.md", "time": iso(t0)}])
+    write(log, DECISIONS, [
+        {"event": "proposed", "batch": "b", "path": "Inbox/a.md", "folder": "Areas/Homelab",
+         "confidence": 0.9, "seconds": 6, "time": iso(t0 + timedelta(minutes=1))},
+        {"event": "decided", "batch": "b", "path": "Inbox/a.md", "decision": "approve",
+         "edited": True, "outcome": "applied", "folder": "Areas/Homelab",
+         "time": iso(t0 + timedelta(minutes=2))},
+    ])
+    undo = UndoLog.for_vault(vault)
+    undo.append({"id": "e1", "batch": "b", "src": "Inbox/a.md", "dst": "Areas/Homelab/a.md",
+                 "time": iso(t0 + timedelta(minutes=2))})  # same approve: not shown twice
+    undo.append({"id": "e0", "batch": "old", "src": "Inbox/z.md", "dst": "Resources/z.md",
+                 "time": iso(t0 - timedelta(days=1))})  # before the activity log existed
+    undo.append({"undo": "e1", "time": iso(t0 + timedelta(minutes=5))})
+    events = stats.activity(vault, log)
+    assert [(e.kind, e.name) for e in events] == [
+        ("undone", "a"), ("edited", "a"), ("proposed", "a"), ("arrived", "a"), ("applied", "z")]
+    assert events[0].detail == "Inbox" and events[2].detail == "Areas/Homelab  (0.90, 6s)"

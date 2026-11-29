@@ -237,3 +237,33 @@ def test_health_line_shows_model_conventions_private_and_gpu():
     assert "✗ ollama not reachable" in line and "⚠ conventions (note structure missing)" in line
     assert "✗ ollama embed model: nomic-embed-text (not pulled)" in line
     assert "index" not in line
+
+
+def test_enter_on_a_waiting_note_opens_it_in_the_inbox(vault):
+    app = home_app(vault, fake(GOOD, GOOD, GOOD))
+
+    async def open_note(pilot):
+        await loaded(pilot, app)
+        await pilot.press("i", "down", "down")
+        options = app.screen.query_one("#inbox-list")
+        chosen = options.get_option_at_index(options.highlighted).id
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        assert app.inbox.items[app.inbox.current].path == chosen
+        await until(pilot, lambda: app.inbox.items[app.inbox.current].state != "new")
+
+    drive(app, open_note, size=(150, 66))
+
+
+def test_tall_medium_screen_shows_every_chart_and_the_timeline(vault):
+    app = home_app(vault, fake())
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        screen = app.screen
+        assert screen.has_class("-medium") and screen.has_class("-tall")
+        for selector in ("#col2", "#activity", "#calibration"):
+            assert screen.query_one(selector).styles.display == "block", selector
+        assert "arrived" in text(app, "#timeline")
+
+    drive(app, look, size=(150, 66))

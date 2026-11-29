@@ -358,7 +358,7 @@ class InboxScreen(Screen):
         with Horizontal():
             rows = [ListItem(Label(self._row(it)), id=f"n{i}") for i, it in enumerate(self.items)]
             with Vertical(id="side"):
-                yield ListView(*rows, id="queue")
+                yield ListView(*rows, id="queue", initial_index=self.current)
                 yield Static(self._tally(), id="tally")
             with Vertical(id="review"):
                 yield Static("", id="proposal")
@@ -387,6 +387,16 @@ class InboxScreen(Screen):
             self._refresh_row(item)
         self._show()
         self._schedule()
+
+    def focus_note(self, path: str) -> None:
+        """Put `path` on screen (from home's Inbox list)."""
+        n = next((i for i, it in enumerate(self.items) if it.path == path), None)
+        if n is None:
+            return
+        if self.shown:
+            self.query_one("#queue", ListView).index = n
+        else:
+            self.current = n
 
     def runner_ready(self, error: BaseException | None) -> None:
         if error is not None:

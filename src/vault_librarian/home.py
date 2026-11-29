@@ -61,10 +61,56 @@ class Chart(Static):
     def render(self) -> Text:
         if self.draw is None:
             return Text("")
-        return charts.cropped(self.draw(max(20, self.content_size.width)))
+        width = max(20, self.content_size.width)
+        return charts.cropped(self.draw(width), width)
 
     def on_resize(self) -> None:
         self.refresh()
+
+
+EVENT_MARK = {
+    "arrived": ("+", "cyan"), "proposed": ("…", "dim"), "approved": ("✓", "green"),
+    "applied": ("✓", "green"), "edited": ("✎", "yellow"), "rejected": ("✗", "red"),
+    "skipped": ("–", "dim"), "failed": ("!", "red"), "undone": ("↶", "magenta"),
+}
+
+
+class Timeline(Static):
+    """Recent activity, newest first: as many lines as the widget is tall."""
+
+    def __init__(self, id: str) -> None:
+        super().__init__("", id=id)
+        self.events: list[stats.Event] = []
+        self.now = datetime.now()
+
+    def show_events(self, events: list[stats.Event], now: datetime) -> None:
+        self.events, self.now = events, now
+        self.refresh()
+
+    def render(self) -> Text:
+        if not self.events:
+            return Text("nothing yet: arrivals, proposals and decisions appear here", style="dim")
+        rows = max(1, self.content_size.height)
+        width = max(20, self.content_size.width)
+        lines = []
+        for e in self.events[:rows]:
+            mark, style = EVENT_MARK.get(e.kind, ("·", ""))
+            line = Text.assemble((f"{_ago(e.time, self.now):>8}  ", "dim"), (f"{mark} ", style),
+                                 (f"{e.kind:<9}", style), e.name)
+            if e.detail:
+                line.append(f" → {e.detail}", "dim")
+            lines.append(one_line(line, width))
+        return Text("\n").join(lines)
+
+    def on_resize(self) -> None:
+        self.refresh()
+
+
+def one_line(text: Text, width: int) -> Text:
+    """Cut to `width` with an ellipsis. Textual wraps long lines even when told not to."""
+    text = text.copy()
+    text.truncate(width, overflow="ellipsis")
+    return text
 
 
 def card(key: str, title: str, *children, cls: str = "", id: str | None = None) -> Vertical:
@@ -135,6 +181,12 @@ def health_line(checks: list[Any]) -> Text:
     return out
 
 
+def _days(days: float) -> str:
+    if days < 1:
+        return f"{max(1, int(days * 24))}h"
+    return f"{int(days)}d" if days < 60 else f"{int(days // 30)}mo"
+
+
 class ConfirmScreen(ModalScreen[bool]):
     """Yes or no, with what will happen spelled out."""
 
@@ -173,15 +225,27 @@ class HomeScreen(Screen):
     DEFAULT_CSS = """
     HomeScreen #bar, HomeScreen #health { height: 1; padding: 0 1; background: $panel; }
     HomeScreen #main { height: 1fr; }
-    HomeScreen #cards { width: 1fr; padding: 0 1; }
+    HomeScreen #left { width: 1fr; }
+    HomeScreen.-medium #left { width: 58; }
+    HomeScreen.-large #left { width: 62; }
+    HomeScreen #cards { height: 1fr; padding: 0 1; }
+    HomeScreen.-tall #cards { height: auto; max-height: 75%; }
+    HomeScreen #activity { display: none; }
+    HomeScreen.-tall #activity { display: block; height: 1fr; min-height: 6; margin: 0 1; }
+    HomeScreen #timeline { height: 1fr; }
+    HomeScreen #charts { display: none; width: 1fr; height: 1fr; overflow-y: auto; }
+    HomeScreen.-medium #charts { display: block; layout: vertical; }
+    HomeScreen.-large #charts { display: block; layout: horizontal; }
     HomeScreen .col { display: none; width: 1fr; height: auto; padding-right: 1; }
-    HomeScreen.-medium #cards { width: 58; }
-    HomeScreen.-large #cards { width: 62; }
-    HomeScreen.-medium #col1 { display: block; }
-    HomeScreen.-large #col1, HomeScreen.-large #col2 { display: block; }
+    HomeScreen.-medium #col1, HomeScreen.-large #col1, HomeScreen.-large #col2 { display: block; }
     HomeScreen .wide-only { display: none; }
     HomeScreen.-large .wide-only { display: block; }
     HomeScreen.-large .medium-only { display: none; }
+    /* tall and medium-wide: room for every chart, stacked, instead of hiding three */
+    HomeScreen.-medium.-tall #col2, HomeScreen.-medium.-tall .wide-only { display: block; }
+    HomeScreen.-medium.-tall .medium-only { display: none; }
+    HomeScreen #inbox-list { height: auto; max-height: 4; border: none; padding: 0; }
+    HomeScreen.-tall #inbox-list { max-height: 12; }
     HomeScreen .card { height: auto; border: round $panel-lighten-2; padding: 0 1; }
     HomeScreen .card.warn { border: round $warning; }
     HomeScreen .chart { display: none; height: auto; }
@@ -193,6 +257,7 @@ class HomeScreen(Screen):
     HomeScreen #batches { height: auto; max-height: 6; border: none; padding: 0; }
     """
     BINDINGS = [
+        Binding("i", "inbox_list", "Inbox notes"),
         Binding("b", "batches", "Batches"),
         Binding("u", "undo_last", "Undo last"),
         Binding("r", "reload", "Refresh"),
@@ -207,39 +272,46 @@ class HomeScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(page_bar("home", str(self.ctx.vault.root)), id="bar")
         with Horizontal(id="main"):
-            with VerticalScroll(id="cards"):
-                root = self.ctx.vault.root
-                if missing := [f for f in CONVENTION_FILES if not (root / f).is_file()]:
-                    yield card("!", "No conventions doc", Static(Text(
-                        f"missing: {', '.join(missing)}\nDraft one with `vlib survey > draft.md`, "
-                        "review it, and save it there. The agent reads its rules from it.")),
-                        cls="warn")
-                yield card("1", "Inbox", Static(id="inbox-line"),
-                           Static(Text("arrived per day, 30 days", style="dim"), classes="chart"),
-                           Sparkline([], id="arrived", classes="chart"),
-                           Static(id="ages", classes="chart"))
-                yield card("2", "History", Static(id="history-line"),
-                           Static(Text("filed per day, 30 days", style="dim"), classes="chart"),
-                           Sparkline([], id="filed", classes="chart"),
-                           Static(id="recent"))
-                yield card("3", "Index", Static(id="index-line"), Static(id="index-meter",
-                                                                        classes="chart"),
-                           id="index-card")
-                yield card("4", "Audit", Static(Text(
-                    "planned: review types and tags of notes the librarian has not checked",
-                    style="dim")))
-                yield card("b", "Paused batches", Static(id="batches-line"),
-                           OptionList(id="batches"),
-                           Static(Text("↑↓ choose · enter resume · x discard", style="dim")))
-            with Vertical(id="col1", classes="col"):
-                yield panel("agent trust, per week", Chart(id="trust"))
-                yield panel("where filed notes went · 30 days", Chart(id="where"))
-                yield panel("eval · exact folder", Chart(id="eval-bars"), cls="medium-only")
-                yield panel("confidence vs reality", Chart(id="calibration"), cls="wide-only")
-            with Vertical(id="col2", classes="col"):
-                yield panel("eval · exact folder", Chart(id="eval-cols"))
-                yield panel("proposal time", Static(id="latency-line"),
-                            Sparkline([], id="latency", classes="lat"))
+            with Vertical(id="left"):
+                with VerticalScroll(id="cards"):
+                    root = self.ctx.vault.root
+                    if missing := [f for f in CONVENTION_FILES if not (root / f).is_file()]:
+                        yield card("!", "No conventions doc", Static(Text(
+                            f"missing: {', '.join(missing)}\nDraft one with "
+                            "`vlib survey > draft.md`, review it, and save it there. The agent "
+                            "reads its rules from it.")),
+                            cls="warn")
+                    yield card("1", "Inbox", Static(id="inbox-line"),
+                               OptionList(id="inbox-list"),
+                               Static(Text("arrived per day, 30 days", style="dim"),
+                                      classes="chart"),
+                               Sparkline([], id="arrived", classes="chart"),
+                               Static(id="ages", classes="chart"))
+                    yield card("2", "History", Static(id="history-line"),
+                               Static(Text("filed per day, 30 days", style="dim"),
+                                      classes="chart"),
+                               Sparkline([], id="filed", classes="chart"),
+                               Static(id="recent"))
+                    yield card("3", "Index", Static(id="index-line"), Static(id="index-meter",
+                                                                            classes="chart"),
+                               id="index-card")
+                    yield card("4", "Audit", Static(Text(
+                        "planned: review types and tags of notes the librarian has not checked",
+                        style="dim")))
+                    yield card("b", "Paused batches", Static(id="batches-line"),
+                               OptionList(id="batches"),
+                               Static(Text("↑↓ choose · enter resume · x discard", style="dim")))
+                yield card("·", "Activity", Timeline(id="timeline"), id="activity")
+            with Vertical(id="charts"):
+                with Vertical(id="col1", classes="col"):
+                    yield panel("agent trust, per week", Chart(id="trust"))
+                    yield panel("where filed notes went · 30 days", Chart(id="where"))
+                    yield panel("eval · exact folder", Chart(id="eval-bars"), cls="medium-only")
+                    yield panel("confidence vs reality", Chart(id="calibration"), cls="wide-only")
+                with Vertical(id="col2", classes="col"):
+                    yield panel("eval · exact folder", Chart(id="eval-cols"))
+                    yield panel("proposal time", Static(id="latency-line"),
+                                Sparkline([], id="latency", classes="lat"))
         yield Static(Text("health: checking…", style="dim"), id="health")
         yield Footer()
 
@@ -266,6 +338,7 @@ class HomeScreen(Screen):
             "batches": stats.paused_batches(ctx.vault),
             "index": stats.index_stats(ctx.vault),
             "evals": stats.eval_runs(ctx.eval_dirs),
+            "activity": stats.activity(ctx.vault, ctx.log),
         }
         self.app.call_from_thread(self.show, data, now)
 
@@ -295,6 +368,17 @@ class HomeScreen(Screen):
             line.append(f" · resumes batch {self.batches[0].id} ({len(self.batches[0].paused)} "
                         "paused)", "dim")
         q("#inbox-line", Static).update(line)
+        waiting = q("#inbox-list", OptionList)
+        waiting.clear_options()
+        room = max(20, q("#left").size.width - 8)  # the card's border, padding and scrollbar
+        waiting.add_options([
+            Option(one_line(Text.assemble((f"{_days(w.days):>4}  ", "dim"), (w.title, "bold"),
+                                          (f"  {w.snippet}" if w.snippet else "", "dim")), room),
+                   id=w.path)
+            for w in inbox.notes
+        ])
+        waiting.display = bool(inbox.notes)
+        q("#timeline", Timeline).show_events(d["activity"], now)
         q("#arrived", Sparkline).data = inbox.arrived
         q("#ages", Static).update(Text("waiting for\n", style="dim").append_text(
             charts.hbars(inbox.ages, 18, "yellow")) if inbox.waiting else Text(""))
@@ -377,6 +461,16 @@ class HomeScreen(Screen):
         q("#latency", Sparkline).data = dec.seconds
 
     # ---- actions -------------------------------------------------------
+
+    def action_inbox_list(self) -> None:
+        options = self.query_one("#inbox-list", OptionList)
+        if options.option_count:
+            options.focus()
+            options.highlighted = 0
+
+    @on(OptionList.OptionSelected, "#inbox-list")
+    def _open_note(self, event: OptionList.OptionSelected) -> None:
+        self.app.open_inbox(focus=event.option.id)
 
     def action_batches(self) -> None:
         if self.batches:
@@ -469,6 +563,7 @@ PLANNED = {
 class LibrarianApp(App[Result | None]):
     TITLE = "vault-librarian"
     HORIZONTAL_BREAKPOINTS = [(0, "-small"), (110, "-medium"), (170, "-large")]
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (50, "-tall")]
     BINDINGS = [
         Binding("1", "page('inbox')", "Inbox"),
         Binding("2", "page('history')", "History"),
@@ -539,12 +634,15 @@ class LibrarianApp(App[Result | None]):
         if self.ctx.vault.inbox() or stats.paused_batches(self.ctx.vault):
             self._session(None, None).start(self)
 
-    def open_inbox(self, batch: str | None = None, targets: list[str] | None = None) -> None:
+    def open_inbox(self, batch: str | None = None, targets: list[str] | None = None,
+                   focus: str | None = None) -> None:
         page = self._session(batch, targets)
         if not page.items:
             self.notify("The Inbox is empty.")
             self.switch_mode("home")
             return
+        if focus:
+            page.focus_note(focus)
         self.switch_mode("inbox")
 
     # ---- messages from runner threads ----------------------------------

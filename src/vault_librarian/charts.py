@@ -108,8 +108,14 @@ def meter(label: str, done: int, total: int, width: int = 28, style: str = "gree
     return t.append("█" * n, style).append("░" * (width - n), "dim").append(f" {done}/{total}")
 
 
-def cropped(text: Text) -> Text:
-    """Never wrap a chart: a wrapped line breaks its columns. Crop instead."""
+def cropped(text: Text, width: int | None = None) -> Text:
+    """Never wrap a chart: a wrapped line breaks its columns. Crop each line to `width` instead
+    (Textual wraps long lines even when a Text says no_wrap)."""
+    if width is not None:
+        lines = text.split("\n", allow_blank=True)
+        for line in lines:
+            line.truncate(width, overflow="crop")
+        text = Text("\n").join(lines)
     text.no_wrap = True
     text.overflow = "crop"
     return text

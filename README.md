@@ -207,6 +207,10 @@ needs attention and never calls the model, so it opens at once:
   notes have waited, how often proposals are taken as proposed / edited / rejected, whether the model's
   confidence predicts that, where filed notes went, eval accuracy per run, and proposal time. They read
   the librarian's own logs in `<vault>/.librarian/` and saved `eval` results.
+- **On tall terminals** (50+ rows) the Inbox card lists the waiting notes (age, title, first line; `i` then
+  `enter` opens one in the Inbox), an **activity** panel fills the rest of the column with what happened,
+  newest first (arrived, proposed, approved, edited, rejected, undone), and medium-width terminals stack
+  every chart instead of hiding some.
 - **Health** along the bottom: the model, conventions doc, private folders and free GPU memory, plus any
   other `doctor` check that is failing.
 
