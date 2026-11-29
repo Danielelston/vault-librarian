@@ -6,8 +6,10 @@ changes. Excluded folders and the Inbox are never indexed. Search never returns 
 is holding out.
 """
 
+import json
 import re
 import sqlite3
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +17,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from vault_librarian.schemas import vault_folders
 from vault_librarian.vault import INBOX, Note, Vault
 from vault_librarian.writer import STATE_DIR, sha256
 
@@ -35,6 +38,10 @@ CREATE TABLE IF NOT EXISTS chunks (
     path TEXT, n INTEGER, heading TEXT, text TEXT, vec BLOB, PRIMARY KEY (path, n)
 );
 """
+
+
+class Cancelled(Exception):
+    """Raised by a progress callback to stop an update. Notes embedded so far are kept."""
 
 
 class Embedder(Protocol):
@@ -143,7 +150,12 @@ class Index:
     def update(
         self, *, rebuild: bool = False, progress: Callable[[str], None] | None = None
     ) -> dict[str, int]:
-        """Bring the index in line with the vault. Returns counts of what changed."""
+        """Bring the index in line with the vault. Returns counts of what changed.
+
+        Each note is committed on its own, so a `progress` callback may raise `Cancelled` to stop:
+        what is embedded stays, and the next update carries on. Only a finished update records
+        the vault's folders and the time (what "new since the last update" is measured from).
+        """
         if self.vault.held_out_paths:
             raise RuntimeError("update the index before holding notes out, not during")
         stored_model = self.conn.execute("SELECT value FROM meta WHERE key='model'").fetchone()
@@ -189,6 +201,11 @@ class Index:
                 self.conn.execute("DELETE FROM notes WHERE path=?", (rel,))
                 self.conn.execute("DELETE FROM chunks WHERE path=?", (rel,))
         counts["removed"] = len(gone)
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('folders', ?)",
+                              (json.dumps(vault_folders(self.vault)),))
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('updated', ?)",
+                              (time.strftime("%Y-%m-%dT%H:%M:%S"),))
         self._matrix = None
         return counts
 

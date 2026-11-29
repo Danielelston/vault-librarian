@@ -169,6 +169,14 @@ def propose(
     typer.echo(f"{len(targets)} note(s) processed. Dry run: no files were changed.")
 
 
+def _index(s: Settings, vault: Vault):
+    """The related-notes index, opened (not updated) with the configured local embedder."""
+    from vault_librarian.config import make_embedder
+    from vault_librarian.index import Index
+
+    return Index(vault, make_embedder(s), s.ollama_embed_model)
+
+
 def _open_index(s: Settings, vault: Vault, stack: ExitStack, echo=typer.echo):
     """The related-notes index, brought up to date; None (with a warning) if it is unavailable."""
     from vault_librarian.config import make_embedder
@@ -396,6 +404,7 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         checks=lambda: run_checks(Settings()),
         models=_model_status(s, vault),
         intake=s.intake,
+        open_index=lambda: _index(s, vault),
     )
     app = LibrarianApp(ctx, start=start, batch=batch, targets=targets)
     app_ref.append(app)

@@ -17,6 +17,7 @@ from typing import Any
 
 from vault_librarian.activity import DECISIONS, INBOX, ActivityLog
 from vault_librarian.index import INDEX_NAME, indexable
+from vault_librarian.schemas import vault_folders
 from vault_librarian.triage import CHECKPOINTS
 from vault_librarian.vault import Vault
 from vault_librarian.writer import STATE_DIR, UndoLog, sha256
@@ -291,46 +292,75 @@ def paused_batches(vault: Vault) -> list[Batch]:
 class IndexStats:
     indexed: int  # notes in the index that are current
     total: int  # notes that belong in the index
-    stale: int  # new or changed since the last update
-    removed: int  # in the index but gone from the vault
-    new_folders: list[str]  # folders holding notes, none of them indexed
-    exists: bool
+    new_notes: list[str] = field(default_factory=list)  # not in the index yet
+    changed_notes: list[str] = field(default_factory=list)  # changed since they were embedded
+    removed_notes: list[str] = field(default_factory=list)  # in the index, gone from the vault
+    new_folders: list[str] = field(default_factory=list)  # appeared since the last update
+    gone_folders: list[str] = field(default_factory=list)  # gone since the last update
+    exists: bool = False
+    model: str | None = None  # embedding model the index was built with
+    updated: datetime | None = None  # when the last update finished
+    chunks: int = 0
+
+    @property
+    def stale(self) -> int:
+        return len(self.new_notes) + len(self.changed_notes)
+
+    @property
+    def removed(self) -> int:
+        return len(self.removed_notes)
 
     @property
     def fresh(self) -> bool:
-        return self.exists and not self.stale and not self.removed
+        return self.exists and not self.stale and not self.removed and not self.new_folders
 
 
 def index_stats(vault: Vault) -> IndexStats:
-    conn = _connect_ro(vault.root / STATE_DIR / INDEX_NAME)
+    """How current the related-notes index is. Reads the index read-only and hashes each note."""
     known: dict[str, str] = {}
+    meta: dict[str, str] = {}
+    chunks = 0
+    conn = _connect_ro(vault.root / STATE_DIR / INDEX_NAME)
     if conn is not None:
         try:
             known = dict(conn.execute("SELECT path, sha FROM notes"))
+            meta = dict(conn.execute("SELECT key, value FROM meta"))
+            chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         except sqlite3.Error:
-            known = {}
+            pass
         finally:
             conn.close()
     paths = list(indexable(vault))
-    stale, folders, indexed_folders = 0, set(), set()
+    new, changed = [], []
     for rel in paths:
-        folder = rel.rsplit("/", 1)[0]
-        folders.add(folder)
-        if rel in known:
-            indexed_folders.add(folder)
+        if rel not in known:
+            new.append(rel)
+            continue
         try:
             sha = sha256(vault.resolve(rel).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             continue
-        if known.get(rel) != sha:
-            stale += 1
+        if known[rel] != sha:
+            changed.append(rel)
+    if "folders" in meta:  # folders recorded by the last finished update
+        seen, now = set(json.loads(meta["folders"])), set(vault_folders(vault))
+        new_folders, gone_folders = sorted(now - seen), sorted(seen - now)
+    else:  # an index from before folders were recorded: folders with notes, none indexed
+        folders = {rel.rsplit("/", 1)[0] for rel in paths}
+        indexed = {rel.rsplit("/", 1)[0] for rel in paths if rel in known}
+        new_folders, gone_folders = (sorted(folders - indexed) if known else []), []
     return IndexStats(
-        indexed=len(paths) - stale,
+        indexed=len(paths) - len(new) - len(changed),
         total=len(paths),
-        stale=stale,
-        removed=len(set(known) - set(paths)),
-        new_folders=sorted(folders - indexed_folders) if known else [],
+        new_notes=new,
+        changed_notes=changed,
+        removed_notes=sorted(set(known) - set(paths)),
+        new_folders=new_folders,
+        gone_folders=gone_folders,
         exists=conn is not None,
+        model=meta.get("model"),
+        updated=_time(meta.get("updated")),
+        chunks=chunks,
     )
 
 

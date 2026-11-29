@@ -101,6 +101,11 @@ def _subdirs(vault: Vault, top: str) -> list[str]:
     return sorted(p.name.lower() for p in base.iterdir() if p.is_dir() and not vault.is_excluded(p))
 
 
+def vault_folders(vault: Vault) -> list[str]:
+    """The folders the agent is shown: FOLDER_DEPTH levels, excluded and hidden ones left out."""
+    return _folders(vault)
+
+
 def _folders(vault: Vault, depth: int = FOLDER_DEPTH) -> list[str]:
     out: list[str] = []
     for p in sorted(vault.root.rglob("*")):
