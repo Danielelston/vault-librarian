@@ -76,7 +76,7 @@ def test_broken_critic_does_not_block(vault):
 
 
 def test_invalid_proposal_skips_the_critic(vault):
-    bad = GOOD.model_copy(update={"dest_folder": "Nowhere/at/all"})
+    bad = GOOD.model_copy(update={"dest_folder": "Inbox"})  # a hard limit, not a new folder
     m = FakeModelV2(decide=[bad, bad], critic=[])
     r = run_note(build_graph_v2(m, vault), NOTE)
     assert r["needs_human"] and m.critic.calls == 0

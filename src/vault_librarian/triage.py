@@ -150,6 +150,9 @@ def pending_lines(pending: dict[str, Any]) -> list[str]:
     if draft and not pending["errors"]:
         name = pending["note_path"].rsplit("/", 1)[-1]
         lines.append(f"move  -> {draft['dest_folder'].strip('/')}/{name}")
+        for folder in pending.get("new_folders", []):
+            lines.append(f"new folder  {folder}/  (created on approve)")
+        lines += [f"! folder: {w}" for w in pending.get("folder_warnings", [])]
         for key, new in pending["changes"].items():
             old = pending["current"].get(key)
             lines.append(f"{key}: {_shown(old)} -> {'(removed)' if new is None else _shown(new)}")

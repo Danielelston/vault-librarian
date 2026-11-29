@@ -22,6 +22,7 @@ from vault_librarian.schemas import (
     ProposalDraft,
     RelatedLink,
     VaultFacts,
+    folder_check,
     folder_profiles,
     normalize_draft,
     note_types,
@@ -96,6 +97,7 @@ class State(TypedDict, total=False):
     neighbour_folders: list[str]
     check_notes: list[str]
     checked: int
+    folder_warned: bool  # the model was told once its new folder breaks the structure (D23)
     first_draft: ProposalDraft | None  # the answer before a reconsider (for the eval)
     critiques: list[dict[str, Any]]  # one entry per check, as in v2's trace
 
@@ -274,9 +276,19 @@ def build_graph(
         draft = normalize_draft(draft, state.get("meta"))  # folder decides project/area
         draft = _keep_candidates(draft, state.get("candidates") or [])
         errors = validate_draft(draft, facts, vault, state.get("meta"))
+        warned = state.get("folder_warned", False)
+        if not errors and not state.get("edited") and not warned:
+            # The model may suggest a new folder (D23), but one that breaks the structure is sent
+            # back once: an existing folder is usually right. If it insists, the human decides.
+            dest = folder_check(draft.dest_folder, vault)
+            if dest.warnings:  # a new folder, or a note straight into Projects/ or Areas/
+                errors = [f"folder {draft.dest_folder.strip('/')!r} does not exist, and "
+                          + "; ".join(dest.warnings) + ". Use an existing folder unless none fits; "
+                          "if none does, propose it again and it is offered as a new folder"]
+                warned = True
         if not errors and draft.confidence < LOW_CONFIDENCE:
             reasons.append(f"low confidence ({draft.confidence:.2f})")
-        return {"draft": draft, "errors": errors, "reasons": reasons}
+        return {"draft": draft, "errors": errors, "reasons": reasons, "folder_warned": warned}
 
     def route_validate(state: State) -> str:
         if not state["errors"]:
@@ -327,6 +339,7 @@ def build_graph(
         draft = state.get("draft")
         meta = state.get("meta") or {}
         changes = planned_changes(meta, draft.model_dump()) if draft and not state["errors"] else {}
+        dest = folder_check(draft.dest_folder, vault) if draft and not state["errors"] else None
         answer = interrupt(
             {
                 "note_path": state["note_path"],
@@ -340,6 +353,8 @@ def build_graph(
                 ],
                 "errors": state["errors"],
                 "reasons": state["reasons"],
+                "new_folders": dest.new if dest else [],  # created on approve, after a confirm
+                "folder_warnings": dest.warnings if dest else [],
             }
         )
         action = answer.get("action")

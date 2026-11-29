@@ -287,11 +287,15 @@ def apply_change(
         raise ApplyError(f"{dest_folder} is a file, not a folder")
     if dst_path != src_path and dst_path.exists():
         raise ApplyError(f"{vault.rel(dst_path)} already exists; not overwriting")
-    created: list[str] = []
-    if not dst_dir.exists():
-        if not dst_dir.parent.is_dir():
-            raise ApplyError(f"{dest_folder} would need more than one new folder")
-        created.append(vault.rel(dst_dir))
+    created: list[str] = []  # outermost first; undo removes them innermost first, if empty
+    missing = dst_dir
+    while not missing.exists():
+        if missing == vault.root:
+            raise ApplyError(f"{dest_folder}: the vault itself is missing")
+        created.insert(0, vault.rel(missing))
+        missing = missing.parent
+    if not missing.is_dir():
+        raise ApplyError(f"{vault.rel(missing)} is a file, not a folder")
 
     entry = {
         "id": uuid.uuid4().hex[:12],

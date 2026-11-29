@@ -240,6 +240,10 @@ def _ask(pending: dict) -> dict | None:
     while True:
         choice = typer.prompt(options, default="e" if not ok else "a").strip().lower()[:1]
         if choice == "a" and ok:
+            new = pending.get("new_folders") or []
+            if new and not typer.confirm(
+                    f"  Create {len(new)} new folder(s): {', '.join(f + '/' for f in new)}?"):
+                continue
             return {"action": "approve"}
         if choice == "r":
             return {"action": "reject"}

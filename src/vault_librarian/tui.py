@@ -38,7 +38,7 @@ from textual.widgets.option_list import Option
 
 from vault_librarian.activity import ActivityLog
 from vault_librarian.runner import AHEAD, NOW, Runner, Setup
-from vault_librarian.schemas import VaultFacts, check_dest
+from vault_librarian.schemas import VaultFacts, check_dest, folder_check
 from vault_librarian.triage import (
     Step,
     advance,
@@ -306,6 +306,19 @@ class EditScreen(ModalScreen[dict[str, Any] | None]):
         options.clear_options()
         options.add_options([Option(k.rsplit("/", 1)[-1] + "/", id=k) for k in kids])
         options.display = bool(kids)
+        self._folder_hint(typed)
+
+    def _folder_hint(self, typed: str) -> None:
+        """Under the folder field: what a new folder would break. A warning, not a refusal (D23)."""
+        dest = folder_check(typed, self.vault) if typed.strip().strip("/") else None
+        hint = Text()
+        if dest and dest.new and not dest.errors:
+            hint.append(f"new folder: {dest.new[-1]}/ (you confirm it on submit)\n", "cyan")
+            for w in dest.warnings:
+                hint.append(f"! {w}\n", "yellow")
+        elif dest and dest.warnings and not dest.errors:
+            hint.append("".join(f"! {w}\n" for w in dest.warnings), "yellow")
+        self.query_one("#error", Static).update(hint)
 
     @on(OptionList.OptionSelected, "#folders")
     def _folder_picked(self, event: OptionList.OptionSelected) -> None:
@@ -627,7 +640,7 @@ class InboxScreen(Screen):
             out.append("working…", "cyan")
         elif item.pending is not None:
             for line in pending_lines(item.pending):
-                style = {"x": "red", "!": "yellow"}.get(line[:1], "")
+                style = {"x": "red", "!": "yellow", "n": "cyan"}.get(line[:1], "")
                 out.append(line + "\n", style)
             if item.staged:
                 out.append(f"\nmarked: {item.staged}", STAGED[item.staged][1])
@@ -687,6 +700,30 @@ class InboxScreen(Screen):
         self._show()
 
     def action_submit(self) -> None:
+        """Submit the marks, after a confirm naming any folder an approve would create (D23)."""
+        new: dict[str, list[str]] = {}
+        for item in self.items:
+            if item.staged == "approve" and item.state in WAITING and item.pending:
+                for folder in item.pending.get("new_folders") or []:
+                    new.setdefault(folder, []).extend(item.pending.get("folder_warnings") or [])
+        if not new:
+            self.send_marked()
+            return
+        body = Text()
+        for folder, warnings in new.items():
+            body.append(f"{folder}/\n", "bold")
+            for w in dict.fromkeys(warnings):
+                body.append(f"    ! {w}\n", "yellow")
+        body.append("\nThe folders are created with the notes; undo removes them again if they are "
+                    "empty. No: nothing is sent, and your marks stay.", "dim")
+
+        def done(yes: bool | None) -> None:
+            if yes:
+                self.send_marked()
+
+        self.app.push_screen(ConfirmScreen(f"Create {len(new)} new folder(s)?", body), done)
+
+    def send_marked(self) -> None:
         """Send every marked note's answer, in queue order. Approves are applied now. A park is
         recorded (the note is not touched) and leaves the batch; keep as is records a note made in
         place as reviewed where it is, without writing to it. Neither reaches `apply`."""
