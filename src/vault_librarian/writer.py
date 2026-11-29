@@ -377,14 +377,23 @@ def undo(
     vault: Vault, *, last: int | None = None, batch: str | None = None
 ) -> list[tuple[dict[str, Any], str | None]]:
     """Undo the newest `last` entries, or a whole batch, newest first. Returns (entry, error)."""
-    log = UndoLog.for_vault(vault)
-    entries = log.applied()
+    entries = UndoLog.for_vault(vault).applied()
     if batch is not None:
         entries = [e for e in entries if e["batch"] == batch]
     elif last is not None:
         entries = entries[-last:] if last > 0 else []
+    return undo_entries(vault, [e["id"] for e in entries])
+
+
+def undo_entries(vault: Vault, ids: list[str]) -> list[tuple[dict[str, Any], str | None]]:
+    """Undo the chosen entries, newest first (a later change to the same note goes first).
+    Ids already undone or unknown are left out. Returns (entry, error) per entry tried."""
+    log = UndoLog.for_vault(vault)
+    wanted = set(ids)
     out: list[tuple[dict[str, Any], str | None]] = []
-    for entry in reversed(entries):
+    for entry in reversed(log.applied()):
+        if entry["id"] not in wanted:
+            continue
         try:
             undo_entry(vault, entry, log)
             out.append((entry, None))
