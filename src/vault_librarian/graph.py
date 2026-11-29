@@ -84,6 +84,7 @@ class State(TypedDict, total=False):
     batch: str
     source_sha: str  # the file as proposed; apply refuses if it changed since
     edited: bool  # the current draft came from a human edit
+    keep_folder: str  # a note made in place: propose keeping it here (a move is only suggested)
     decision: str  # approve / reject / skip
     applied: dict[str, Any]  # the undo-log entry, once written
     apply_error: str
@@ -264,10 +265,15 @@ def build_graph(
         draft = state.get("draft")
         if draft is None:
             return {}  # errors already set by decide
+        reasons = []
+        keep = state.get("keep_folder")
+        if keep and not state.get("edited") and draft.dest_folder.strip("/") != keep:
+            # Made in place: where the person put it wins; the agent's folder is a suggestion.
+            reasons.append(f"suggested move to {draft.dest_folder.strip('/')} (edit to move it)")
+            draft = draft.model_copy(update={"dest_folder": keep})
         draft = normalize_draft(draft, state.get("meta"))  # folder decides project/area
         draft = _keep_candidates(draft, state.get("candidates") or [])
         errors = validate_draft(draft, facts, vault, state.get("meta"))
-        reasons = []
         if not errors and draft.confidence < LOW_CONFIDENCE:
             reasons.append(f"low confidence ({draft.confidence:.2f})")
         return {"draft": draft, "errors": errors, "reasons": reasons}

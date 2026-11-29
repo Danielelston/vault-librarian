@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     private_folders: FolderList = ()
     # Defaults to DEFAULT_EXCLUDES. Comma-separated in the environment.
     excludes: FolderList = DEFAULT_EXCLUDES
+    # The point of truth for notes made outside the Inbox. strict: every one is reviewed.
+    # hydrated: one whose frontmatter and folder already pass the checks is let through.
+    intake: Literal["strict", "hydrated"] = "strict"
 
     @field_validator("private_folders", "excludes", mode="before")
     @classmethod

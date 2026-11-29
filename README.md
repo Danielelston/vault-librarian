@@ -95,6 +95,7 @@ private folders, in the user file so they apply wherever you run the tool. `.env
 |---|---|---|
 | `LIBRARIAN_VAULT_ROOT` | *(required)* | Path to the vault. Use a copy while you try it out. |
 | `LIBRARIAN_PRIVATE_FOLDERS` | *(none)* | Comma-separated folders that are never read, indexed or sent anywhere, e.g. one shared with other people. |
+| `LIBRARIAN_INTAKE` | `strict` | Notes made outside the Inbox: `strict` reviews every one; `hydrated` lets one through when its frontmatter and folder already pass the checks |
 | `LIBRARIAN_EXCLUDES` | `.obsidian,.trash,Attachments,.librarian` | Folders the agent ignores. Private folders are always added. |
 | `LIBRARIAN_PROVIDER` | `ollama` | Keep `ollama` for sensitive vaults: nothing leaves the machine. |
 | `LIBRARIAN_OLLAMA_MODEL` | `qwen3:8b` | Chat model. Pull it first with `ollama pull <name>`. |
@@ -200,7 +201,7 @@ needs attention and never calls the model, so it opens at once:
 
 - **Cards** for each page, with live counts: `1` Inbox (notes waiting, and the paused batch it will
   resume), `2` History (applied this week, the last few changes, `u` to undo the newest after asking),
-  `3` Index (stale notes, folders not yet indexed), `4` Audit (planned). `0` (or `h`, `esc`) returns home.
+  `3` Index (stale notes, folders not yet indexed), `4` Audit (planned), `p` Parked. `0` (or `h`, `esc`) returns home.
 - **Paused batches** (`b`): resume one with `enter`, or discard it with `x` (forgets the paused
   proposals; nothing was written for them). `1` resumes the newest paused batch, or starts a new one.
 - **Charts** on wider terminals (110+ columns, more at 170+): notes arriving and filed per day, how long
@@ -209,8 +210,10 @@ needs attention and never calls the model, so it opens at once:
   the librarian's own logs in `<vault>/.librarian/` and saved `eval` results.
 - **On tall terminals** (50+ rows) the Inbox card lists the waiting notes (age, title, first line; `i` then
   `enter` opens one in the Inbox), an **activity** panel fills the rest of the column with what happened,
-  newest first (arrived, proposed, approved, edited, rejected, undone), and medium-width terminals stack
-  every chart instead of hiding some.
+  newest first (arrived, proposed, approved, edited, rejected, undone, parked), and medium-width
+  terminals stack every chart instead of hiding some. When the cards leave the activity panel too little
+  room, it moves to the bottom of the chart column with the most spare height, and back when there is
+  room again.
 - **Corrections** (where you disagreed with the agent: proposed folder → where the note went, or
   rejected, most frequent first) and a **models** panel: what Ollama has loaded now, and each installed
   chat model with its size, whether it fits your GPU (an estimate from its size plus the context) and its
@@ -245,6 +248,27 @@ its state. The note on screen shows the proposed change above the note's own tex
 
 It runs local models only. The UI never writes: it sends your answers to the same approval graph as
 `triage`, so the safety rules above hold unchanged.
+
+### Notes made in place, and parking
+
+**Made in place.** Not every note starts in `Inbox/`: you, or another tool, may write one straight into
+a project or area folder. The librarian keeps a ledger in `.librarian/ledger.sqlite` of every note it
+filed or checked (path, size, modified time, body hash; notes are never marked), and compares the vault
+with it in a few tens of milliseconds. A note it has never seen shows on home as *made in place* and joins
+the Inbox page, marked with its folder. Its proposal **keeps it where you put it**; if the agent would put
+it elsewhere, that shows as a suggestion, and an edit moves it. Approving writes the frontmatter in place.
+Notes moved or edited by hand keep their status. The first run records every note already in the vault
+as a baseline, so only notes made from then on count.
+
+`LIBRARIAN_INTAKE` sets the point of truth: `strict` (the default) reviews every note made in place;
+`hydrated` lets a note through without review, recorded as checked, when its own `type`, `status`, tags,
+`project`/`area` and folder already pass the same checks a proposal must pass.
+
+**Parking.** A note that can't be placed yet: mark it with `p` in the Inbox and submit. It stays in
+`Inbox/` untouched and is left out of batches (and of `triage`) until you edit it or 14 days pass. Home's
+**Parked** card (`p`) lists them; `enter` unparks one. A note that fits no project or area at all belongs
+in a catch-all folder your conventions doc names (for example `Resources/Misc`); the agent can propose
+it like any folder.
 
 ## Related notes
 

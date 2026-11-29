@@ -229,6 +229,7 @@ def advance(
     note_path: str,
     answer: dict[str, Any] | None = None,
     log: "ActivityLog | None" = None,
+    keep_folder: str | None = None,
 ) -> Step:
     """Start a note, or resume it with the human's answer. Returns where it stopped.
 
@@ -240,7 +241,10 @@ def advance(
     if answer is not None:
         graph.invoke(Command(resume=answer), cfg)
     elif not graph.get_state(cfg).values:
-        graph.invoke({"note_path": note_path, "batch": batch}, cfg)
+        start: dict[str, Any] = {"note_path": note_path, "batch": batch}
+        if keep_folder:
+            start["keep_folder"] = keep_folder  # made in place: keep it where it is by default
+        graph.invoke(start, cfg)
         proposed = True
     snap = graph.get_state(cfg)
     pending = snap.interrupts[0].value if snap.interrupts else None

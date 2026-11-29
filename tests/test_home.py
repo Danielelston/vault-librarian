@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import ExitStack
+from datetime import datetime
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -264,10 +265,13 @@ def test_height_never_hides_a_panel(vault, size):
         await loaded(pilot, app)
         screen = app.screen
         assert screen.has_class("-medium")
-        for selector in ("#col2", "#activity", "#calibration", "#corrections", "#models"):
+        await pilot.pause(0.2)
+        for selector in ("#col2", "#calibration", "#corrections", "#models"):
             assert screen.query_one(selector).styles.display == "block", selector
-        assert screen.query_one("#activity").size.height >= 5
-        assert "arrived" in text(app, "#timeline")
+        panels = screen.query("#activity, .activity-away")
+        shown = [a for a in panels if a.styles.display == "block"]
+        assert len(shown) == 1 and shown[0].size.height >= 5  # one activity panel, with room
+        assert "arrived" in str(shown[0].query_one("Timeline").render())
 
     drive(app, look, size=size)
 
@@ -289,3 +293,106 @@ def test_model_panel_and_corrections_on_a_large_tall_screen(vault):
         assert panel.size.height > 10  # fills the spare height of the middle column
 
     drive(app, look, size=(200, 66))
+
+
+def test_park_from_the_inbox_and_unpark_from_home(vault):
+    from vault_librarian import intake
+
+    before = snapshot(vault)
+    app = home_app(vault, fake(GOOD, GOOD, GOOD))
+
+    async def park_then_unpark(pilot):
+        await loaded(pilot, app)
+        await pilot.press("1")
+        await until(pilot, lambda: app.inbox.items[0].state == "ready")
+        first = app.inbox.items[0].path
+        await pilot.press("p")
+        assert app.inbox.items[0].staged == "park"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: app.inbox.items[0].state == "skipped")
+        assert first in intake.parked(vault, datetime.now())
+        await pilot.press("0")
+        await until(pilot, lambda: "1 parked" in text(app, "#parked-line"))
+        assert "2 waiting" in text(app, "#inbox-line")  # parked notes are not waiting
+        await pilot.press("p", "enter")
+        await until(pilot, lambda: "none parked" in text(app, "#parked-line"))
+        assert first not in intake.parked(vault, datetime.now())
+
+    drive(app, park_then_unpark, size=(150, 66))
+    assert snapshot(vault) == before  # parking never touches the vault
+
+
+def test_a_note_made_in_place_shows_on_home_and_joins_the_inbox(vault):
+    from vault_librarian.ledger import Ledger
+
+    Ledger.for_vault(vault).scan()  # the ledger already existed
+    made = "Projects/alpha/Design/Alpha retro.md"
+    (vault.root / made).write_text("# Alpha retro\nWhat went well.\n")
+    app = home_app(vault, fake(GOOD, GOOD, GOOD, GOOD))
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        assert "1 made in place" in text(app, "#inbox-line")
+        await pilot.press("1")
+        await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        item = next(it for it in app.inbox.items if it.path == made)
+        assert item.in_place and "in Projects/alpha/Design" in app.inbox._row(item).plain
+
+    drive(app, look, size=(150, 66))
+
+
+def test_charts_refit_their_height_after_a_resize(vault):
+    app = home_app(vault, fake())
+
+    async def resize(pilot):
+        await loaded(pilot, app)
+        await pilot.resize_terminal(200, 50)
+        await pilot.pause(0.3)
+        trust = app.screen.query_one("#trust")
+        lines = len(trust.render().plain.splitlines())
+        assert trust.size.height == lines  # no blank rows left from the narrow first measure
+
+    drive(app, resize, size=(112, 50))
+
+
+
+def test_place_activity_picks_the_roomiest_column_without_flicker():
+    from vault_librarian.home import place_activity
+
+    assert place_activity({"left": 12, "col1": 30}, "left") == "left"  # room under the cards
+    assert place_activity({"left": 2, "col1": 20, "col2": 9}, "left") == "col1"
+    assert place_activity({"left": 2, "col1": 4, "col2": 5}, "left") == "left"  # nowhere better
+    # once moved, it needs a clear gain to move back (no flicker while resizing)
+    assert place_activity({"left": 9, "col1": 20}, "col1") == "col1"
+    assert place_activity({"left": 11, "col1": 20}, "col1") == "left"
+
+
+def test_short_large_screen_moves_activity_to_a_chart_column(vault):
+    app = home_app(vault, fake())
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        await pilot.pause(0.3)
+        assert not app.screen.has_class("act-col1") and not app.screen.has_class("act-col2")
+        await pilot.resize_terminal(170, 34)  # the cards now fill the left column
+        await pilot.pause(0.5)
+        screen = app.screen
+        assert screen.has_class("act-col1") or screen.has_class("act-col2")
+        moved = next(a for a in screen.query(".activity-away") if a.styles.display == "block")
+        assert moved.outer_size.height >= 12  # fills the spare height of the column
+
+    drive(app, look, size=(170, 66))
+
+
+@pytest.mark.parametrize("size,least", [((115, 44), 58), ((150, 44), 75), ((220, 44), 83)])
+def test_card_column_grows_with_the_terminal(vault, size, least):
+    # A fixed 58/62 cut History and Activity rows short on wide terminals.
+    app = home_app(vault, fake())
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        width = app.screen.query_one("#left").size.width
+        assert least <= width <= 88
+        assert app.screen.size.width - width >= 52  # the charts keep their room
+
+    drive(app, look, size=size)

@@ -57,7 +57,8 @@ State = Literal[
 ]
 FINISHED = frozenset({"applied", "rejected", "skipped", "failed"})
 WAITING = frozenset({"ready", "needs-human"})  # paused at `approve`, waiting for the human
-STAGED = {"approve": ("✓", "bold green"), "reject": ("✗", "bold red"), "skip": ("–", "bold")}
+STAGED = {"approve": ("✓", "bold green"), "reject": ("✗", "bold red"), "skip": ("–", "bold"),
+          "park": ("⏸", "bold cyan")}
 RERUNNABLE = frozenset({"ready", "needs-human", "rejected", "skipped", "failed"})  # not applied
 MARK = {
     "new": ("·", "dim"),
@@ -80,7 +81,8 @@ class Item:
     message: str = ""
     future: Future | None = None
     answered: bool = False  # the last step was the human's answer, not a start
-    staged: str | None = None  # approve / reject / skip, marked but not yet submitted
+    staged: str | None = None  # approve / reject / skip / park, marked but not yet submitted
+    in_place: bool = False  # made outside the Inbox: proposed with its own folder kept
 
 
 @dataclass
@@ -325,6 +327,7 @@ class InboxScreen(Screen):
         Binding("e", "edit", "Edit"),
         Binding("r", "answer('reject')", "Reject"),
         Binding("s", "answer('skip')", "Skip"),
+        Binding("p", "answer('park')", "Park"),
         Binding("ctrl+s", "submit", "Submit marked"),
         Binding("ctrl+r", "rerun", "Rerun"),
     ]
@@ -336,12 +339,13 @@ class InboxScreen(Screen):
         batch: str,
         setup: Setup,
         log: ActivityLog | None = None,
+        in_place: set[str] | frozenset[str] = frozenset(),
     ) -> None:
         super().__init__()
         self.log_activity = log  # written on the runner thread only (inside advance)
         self.vault = vault
         self.batch = batch
-        self.items = [Item(path) for path in targets]
+        self.items = [Item(path, in_place=path in in_place) for path in targets]
         self.runner = Runner(setup)
         self.facts = VaultFacts.from_vault(vault)  # the edit form's choices, read now (not code)
         self.current = 0
@@ -416,7 +420,9 @@ class InboxScreen(Screen):
 
     def _advance(self, graph, item: Item, answer: dict[str, Any] | None = None) -> Step:
         """Runs on the runner thread; the activity log is only ever written from there."""
-        return advance(graph, self.batch, item.path, answer, log=self.log_activity)
+        keep = item.path.rsplit("/", 1)[0] if item.in_place else None
+        return advance(graph, self.batch, item.path, answer, log=self.log_activity,
+                       keep_folder=keep)
 
     def _submit(self, item: Item, priority: int, fn) -> None:
         item.future = self.runner.submit(priority, fn)
@@ -479,14 +485,16 @@ class InboxScreen(Screen):
 
     def _row(self, item: Item) -> Text:
         """The icon shows the note's state, or your marked choice; finished notes are dimmed."""
-        name = item.path.rsplit("/", 1)[-1]
+        folder, _, name = item.path.rpartition("/")
         if item.staged:
             mark, style = STAGED[item.staged]
-            return Text.assemble((f"{mark} ", style), name)
-        mark, style = MARK[item.state]
-        if item.state in FINISHED:
-            return Text.assemble((f"{mark} ", style), (name, "dim"))
-        return Text.assemble((f"{mark} ", style), (name, style))
+            label = Text(name)
+        else:
+            mark, style = MARK[item.state]
+            label = Text(name, style="dim" if item.state in FINISHED else style)
+        if item.in_place:
+            label.append(f"  in {folder}", "dim")
+        return Text.assemble((f"{mark} ", style), label)
 
     def _tally(self) -> Text:
         """The footer of the queue: what is marked and waiting for ctrl+s, and what is done."""
@@ -586,11 +594,19 @@ class InboxScreen(Screen):
         self._show()
 
     def action_submit(self) -> None:
-        """Send every marked note's answer, in queue order. Approves are applied now."""
+        """Send every marked note's answer, in queue order. Approves are applied now. A park is
+        recorded (the note is not touched) and the note is skipped in this batch."""
+        from datetime import datetime
+
+        from vault_librarian.intake import park
+
         for item in self.items:
             if item.staged and item.state in WAITING:
-                answer, item.staged = {"action": item.staged}, None
-                self._send(item, answer)
+                action, item.staged = item.staged, None
+                if action == "park":
+                    park(self.vault, item.path, datetime.now())
+                    action = "skip"
+                self._send(item, {"action": action})
         self.app.quit_armed = False
         self._show()
 

@@ -309,7 +309,22 @@ def apply_change(
     else:
         _write_new(dst_path, new_header + new_body)
         src_path.unlink()
+    _ledger(vault, entry["dst"], "in-place" if dst_path == src_path else "applied")
     return entry
+
+
+def _ledger(vault: Vault, rel: str, how: str | None) -> None:
+    """Note in the ledger that we filed or vetted `rel` (or, with how=None, that we no longer
+    have). Bookkeeping only: if it fails, the note is reviewed again later; nothing is lost."""
+    from vault_librarian.ledger import Ledger  # the ledger imports this module
+
+    try:
+        if how is None:
+            Ledger.for_vault(vault).forget(rel)
+        else:
+            Ledger.for_vault(vault).record(rel, how)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def undo_entry(vault: Vault, entry: dict[str, Any], log: UndoLog | None = None) -> None:
@@ -348,6 +363,7 @@ def undo_entry(vault: Vault, entry: dict[str, Any], log: UndoLog | None = None) 
         dst.unlink()
     _remove_empty_dirs(vault, entry)
     log.append({"undo": entry["id"], "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    _ledger(vault, entry["dst"], None)  # not vetted any more: reviewed again if it is filed
 
 
 def _remove_empty_dirs(vault: Vault, entry: dict[str, Any]) -> None:
