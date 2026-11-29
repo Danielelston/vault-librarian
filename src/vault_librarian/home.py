@@ -124,6 +124,25 @@ class Timeline(Static):
         self.refresh()
 
 
+class Lines(Static):
+    """Rows that are each cut to the widget's width, never wrapped, redrawn when it resizes."""
+
+    def __init__(self, id: str) -> None:
+        super().__init__("", id=id)
+        self.lines: list[Text] = []
+
+    def show(self, lines: list[Text]) -> None:
+        self.lines = lines
+        self.refresh(layout=True)
+
+    def render(self) -> Text:
+        width = max(20, self.content_size.width)
+        return Text("\n").join(one_line(line, width) for line in self.lines)
+
+    def on_resize(self) -> None:
+        self.refresh()
+
+
 def one_line(text: Text, width: int) -> Text:
     """Cut to `width` with an ellipsis. Textual wraps long lines even when told not to."""
     text = text.copy()
@@ -299,8 +318,10 @@ class HomeScreen(Screen):
     HomeScreen #bar, HomeScreen #health { height: 1; padding: 0 1; background: $panel; }
     HomeScreen #main { height: 1fr; }
     HomeScreen #left { width: 1fr; }
-    HomeScreen.-medium #left { width: 58; }
-    HomeScreen.-large #left { width: 62; }
+    /* The cards column grows with the terminal so History and Activity rows fit on one line,
+       leaving the charts what they need: ~52 columns stacked, ~50 each side by side. */
+    HomeScreen.-medium #left { width: 50%; min-width: 58; max-width: 88; }
+    HomeScreen.-large #left { width: 38%; min-width: 64; max-width: 88; }
     /* Height never hides a panel: the cards take what they need (scrolling past 80%), activity
        takes the rest, and the chart column scrolls if it runs out of room. */
     HomeScreen #cards { height: auto; max-height: 80%; padding: 0 1; }
@@ -377,7 +398,7 @@ class HomeScreen(Screen):
                                Static(Text("filed per day, 30 days", style="dim"),
                                       classes="chart"),
                                Sparkline([], id="filed", classes="chart"),
-                               Static(id="recent"))
+                               Lines(id="recent"))
                     yield card("3", "Index", Static(id="index-line"), Static(id="index-meter",
                                                                             classes="chart"),
                                id="index-card")
@@ -561,15 +582,15 @@ class HomeScreen(Screen):
             (str(hist.this_week), "bold"), " applied this week · last ",
             _ago(hist.last, now), f" · {hist.undone} undone"))
         q("#filed", Sparkline).data = hist.filed
-        recent = Text()
+        recent = []
         for e in hist.recent[:3]:
             t = stats._time(e.get("time"))
             folder, _, name = e["dst"].rpartition("/")
-            recent.append(f"{_ago(t, now):>8}  ", "dim").append(name).append(
-                f" → {folder}\n", "dim")
+            recent.append(Text.assemble((f"{_ago(t, now):>8}  ", "dim"), name,
+                                        (f" → {folder}", "dim")))
         if hist.recent:
-            recent.append("u undo the newest", "dim")
-        q("#recent", Static).update(recent)
+            recent.append(Text("u undo the newest", style="dim"))
+        q("#recent", Lines).show(recent)
 
         card3 = q("#index-card")
         card3.set_class(not idx.fresh, "warn")

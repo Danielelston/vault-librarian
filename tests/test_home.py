@@ -382,3 +382,17 @@ def test_short_large_screen_moves_activity_to_a_chart_column(vault):
         assert moved.outer_size.height >= 12  # fills the spare height of the column
 
     drive(app, look, size=(170, 66))
+
+
+@pytest.mark.parametrize("size,least", [((115, 44), 58), ((150, 44), 75), ((220, 44), 83)])
+def test_card_column_grows_with_the_terminal(vault, size, least):
+    # A fixed 58/62 cut History and Activity rows short on wide terminals.
+    app = home_app(vault, fake())
+
+    async def look(pilot):
+        await loaded(pilot, app)
+        width = app.screen.query_one("#left").size.width
+        assert least <= width <= 88
+        assert app.screen.size.width - width >= 52  # the charts keep their room
+
+    drive(app, look, size=size)
