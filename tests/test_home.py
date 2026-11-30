@@ -21,7 +21,7 @@ from test_writer import snapshot
 from vault_librarian import stats
 from vault_librarian.cli import app as cli
 from vault_librarian.graph import build_graph
-from vault_librarian.home import ConfirmScreen, HomeScreen, LibrarianApp
+from vault_librarian.home import ConfirmScreen, HomeScreen, LibrarianApp, Timeline
 from vault_librarian.triage import advance, open_checkpointer
 from vault_librarian.tui import InboxScreen
 
@@ -180,6 +180,8 @@ def test_large_screen_draws_the_charts(vault):
         assert app.screen.query_one("#col2").display  # the second chart column shows
         assert "no decisions logged yet" in text(app, "#trust")
         assert "no eval runs found" in text(app, "#eval-cols")
+        for spark in ("#arrived", "#filed"):  # `.chart`'s height once hid them
+            assert app.screen.query_one(spark).size.height == 2
 
     drive(app, look, size=(200, 50))
 
@@ -418,6 +420,8 @@ def test_short_large_screen_moves_activity_to_a_chart_column(vault):
         assert screen.has_class("act-col1") or screen.has_class("act-col2")
         moved = next(a for a in screen.query(".activity-away") if a.styles.display == "block")
         assert moved.outer_size.height >= 12  # fills the spare height of the column
+        # and the timeline inside fills the card (`.card Static` once held it to one line)
+        assert moved.query_one(Timeline).size.height >= 10
 
     drive(app, look, size=(170, 66))
 

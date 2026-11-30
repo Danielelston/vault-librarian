@@ -8,6 +8,11 @@ undone.
 It runs on [Ollama](https://ollama.com). It needs no API keys, has no metered spend, and your notes never
 leave the machine.
 
+![The home screen: Inbox, History, Index and Audit cards, with charts of how often proposals are taken as is, where notes went, eval results and proposal times](docs/media/home.png)
+
+<sub>Screenshots are from a demo vault of made-up notes with a scripted model (`scripts/media.py`), not a real
+vault.</sub>
+
 ## What it does
 
 - **Files new notes.** Notes in `Inbox/`, and notes written straight into a folder, get a proposed home
@@ -248,6 +253,12 @@ The Inbox page (`1`, or `librarian inbox` to go straight there) is where notes a
 on the left, each marked with its state. The note on screen shows the proposed change above the note's own
 text.
 
+![The Inbox page: notes on the left, and the proposed move, properties and related links above the note](docs/media/inbox.png)
+
+Approving a note, submitting, then undoing it from History:
+
+![Animation: mark a note approved, submit with ctrl+s, see it applied, then undo it from the History page](docs/media/file-and-undo.gif)
+
 - **Answers are marked first, then submitted.** `a` approve, `r` reject, `s` skip, `p` park and (for a
   note made in place) `k` keep as is mark the note and move to the next one. Nothing is sent until you
   press **`ctrl+s`**, which submits every marked note. Until then you can change your mind: the same key again unmarks, and another key replaces the mark.
@@ -277,6 +288,8 @@ The History page (`2`) lists every applied change from the undo log, grouped by 
 Undone changes stay listed, struck through. The panel on the right shows the highlighted change: where
 the note came from and went, the frontmatter it changed (before → after) and the Related links it added.
 
+![The History page: applied changes grouped by batch, one struck through as undone, and the highlighted change's frontmatter and links on the right](docs/media/history.png)
+
 - **`u`** undoes the newest change, **`enter`** the highlighted change, or the whole batch when a batch
   row is highlighted.
 - **`space`** marks a change (on a batch row, all of the batch); **`ctrl+s`** undoes everything marked,
@@ -292,6 +305,8 @@ The Index page (`3`) shows how current the related-notes index is: notes current
 notes, the embedding model, and when it was last updated. Below that it lists what is behind: notes new
 since the last update, notes changed since they were embedded, notes gone from the vault, and folders
 that appeared (or went) since the last update.
+
+![The Index page: the index is up to date, with the vault's folders and note counts on the right](docs/media/index.png)
 
 - **`u`** updates the index with a progress bar, embedding only what changed. It is the same update as
   `librarian index`. **`c`** cancels after the note being embedded; what was embedded is kept, and the
@@ -309,6 +324,8 @@ notes. An Inbox session updates the index as it starts, so this mostly catches n
 The Audit page (`4`) checks the notes that were already in the vault when the librarian first ran:
 the backlog it never filed or reviewed. Each is checked against your conventions doc, with the same
 rules a proposal must pass, and no model call:
+
+![The Audit page: older notes with missing properties, and the fix the facts decide](docs/media/audit.png)
 
 - a `type` that is missing or not in the conventions (`Design` → `design` when the match is clear);
 - tags that are not kebab-case (`Home Lab` → `home-lab`);
@@ -337,6 +354,8 @@ back in the backlog. A note with a finding still left (a type to choose) stays i
 The librarian follows your vault's folders, but you own them. The model may suggest a folder that does
 not exist yet, and you may type any folder in the edit form. Where a new folder departs from the
 structure your vault already has, it says how, and lets you decide:
+
+![The edit form with a new folder typed in: it says the folder is created on submit and warns that it is new under Resources](docs/media/edit.png)
 
 - a new top-level folder, or several new levels at once;
 - a new project or area;
@@ -499,6 +518,16 @@ Language models and embeddings are scripted fakes.
 
 GitHub Actions runs the same tests and `ruff`, plus a [TruffleHog](https://github.com/trufflesecurity/trufflehog)
 secret scan, on every pull request and push to `main`.
+
+The screenshots in this README are made by `scripts/media.py`. It builds a demo vault from the test
+fixtures, gives it two weeks of history by running the real graph with a scripted model and clock, and
+drives the terminal UI headless. It needs Chromium (to render Textual's SVG screenshots) and ImageMagick
+(for the animation), and no network or Ollama:
+
+```bash
+uv run python scripts/media.py shots docs/media   # regenerate every image
+uv run python scripts/media.py demo /tmp/demo     # just the demo vault: LIBRARIAN_VAULT_ROOT=/tmp/demo librarian
+```
 
 Coding agents: the project's rules for agents (never write to a real vault, the single write path, no
 personal details in the repo) are in [`AGENTS.md`](AGENTS.md). `CLAUDE.md` imports it.
