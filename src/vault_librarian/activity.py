@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from vault_librarian.vault import Vault
-from vault_librarian.writer import STATE_DIR
+from vault_librarian.writer import prepare_state_file
 
 DECISIONS = "decisions.jsonl"
 INBOX = "inbox.jsonl"
@@ -38,12 +38,12 @@ class ActivityLog:
 
     @classmethod
     def for_vault(cls, vault: Vault, model: str = "") -> "ActivityLog":
-        return cls(vault.root / STATE_DIR, model)
+        return cls(vault.state_file("decisions.jsonl").parent, model)
 
     # ---- reading and writing -----------------------------------------
 
     def _append(self, name: str, record: dict[str, Any]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
+        prepare_state_file(self.root / name)
         with (self.root / name).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 

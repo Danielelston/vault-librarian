@@ -91,4 +91,6 @@ include = ["src", "tests", "scripts"]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"  # pyright's own default rules; the baseline holds the existing errors
 reportMissingModuleSource = false
-extraPaths = ["tests"]  # the tests import their helpers (fakes, demo) by module name
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src", "tests"]  # the tests import their helpers (fakes, demo) by module name

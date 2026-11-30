@@ -89,6 +89,7 @@ def gate(
     if not settings.cloud:
         return None
     targets = check_targets(vault, targets)
+    check_targets(vault, CONVENTION_FILES)
     text = describe(settings, targets, neighbours=neighbours)
     echo(text)
     if not yes and not confirm(f"Send these {len(targets)} note(s) to {settings.provider}?"):

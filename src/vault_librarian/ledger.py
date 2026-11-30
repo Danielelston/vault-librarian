@@ -24,7 +24,7 @@ from pathlib import Path
 
 from vault_librarian.index import indexable
 from vault_librarian.vault import Vault
-from vault_librarian.writer import STATE_DIR, UndoLog, sha256, split_header
+from vault_librarian.writer import UndoLog, prepare_state_file, sha256, split_header
 
 LEDGER = "ledger.sqlite"
 SCHEMA = """
@@ -50,7 +50,7 @@ class Scan:
 class Ledger:
     def __init__(self, vault: Vault) -> None:
         self.vault = vault
-        self.path = vault.root / STATE_DIR / LEDGER
+        self.path = vault.state_file(LEDGER)
 
     @classmethod
     def for_vault(cls, vault: Vault) -> "Ledger":
@@ -60,7 +60,7 @@ class Ledger:
     def _db(self) -> Iterator[sqlite3.Connection]:
         """One exclusive transaction: home and the Inbox page may scan at the same moment (on the
         first run both would otherwise start the ledger), and `apply` records from its thread."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        prepare_state_file(self.path)
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         try:
             conn.executescript(SCHEMA)

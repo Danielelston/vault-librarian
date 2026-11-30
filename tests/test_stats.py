@@ -79,6 +79,10 @@ def test_history_from_the_undo_log(vault):
         log.append(
             {
                 "id": f"e{i}",
+                "old_header": "",
+                "new_header": "",
+                "body_sha256": "",
+                "created_dirs": [],
                 "time": iso(NOW - timedelta(days=days)),
                 "batch": "b",
                 "src": f"Inbox/{i}.md",
@@ -238,6 +242,10 @@ def test_activity_newest_first_and_each_approve_once(vault):
     undo.append(
         {
             "id": "e1",
+            "old_header": "",
+            "new_header": "",
+            "body_sha256": "",
+            "created_dirs": [],
             "batch": "b",
             "src": "Inbox/a.md",
             "dst": "Areas/Homelab/a.md",
@@ -247,6 +255,10 @@ def test_activity_newest_first_and_each_approve_once(vault):
     undo.append(
         {
             "id": "e0",
+            "old_header": "",
+            "new_header": "",
+            "body_sha256": "",
+            "created_dirs": [],
             "batch": "old",
             "src": "Inbox/z.md",
             "dst": "Resources/z.md",

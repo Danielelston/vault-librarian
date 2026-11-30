@@ -13,8 +13,9 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from vault_librarian.vault import DEFAULT_EXCLUDES, validate_exclusion
+
 # Never read or touched: Obsidian's own folders, binary attachments, and the tool's state.
-DEFAULT_EXCLUDES = (".obsidian", ".trash", "Attachments", ".librarian")
 # Providers that send note content off this machine.
 CLOUD_PROVIDERS = frozenset({"chatgpt", "anthropic"})
 USER_ENV_FILE = Path.home() / ".config" / "vault-librarian" / ".env"
@@ -58,13 +59,15 @@ class Settings(BaseSettings):
     @classmethod
     def _split(cls, value: object) -> object:
         if isinstance(value, str):
-            return tuple(p.strip().strip("/") for p in value.split(",") if p.strip())
+            return tuple(validate_exclusion(p.strip()) for p in value.split(",")) if value else ()
+        if isinstance(value, (tuple, list)):
+            return tuple(validate_exclusion(p) for p in value)
         return value
 
     @model_validator(mode="after")
     def _enforce_excludes(self) -> "Settings":
-        """Private folders are always excluded; a cloud run also keeps every default exclude."""
-        required = (*self.private_folders, *(DEFAULT_EXCLUDES if self.cloud else ()))
+        """Private folders and mandatory defaults are excluded for every provider."""
+        required = (*self.private_folders, *DEFAULT_EXCLUDES)
         missing = tuple(e for e in required if e not in self.excludes)
         self.excludes = (*self.excludes, *missing)
         return self

@@ -9,6 +9,29 @@ they must do when they upgrade. Add to **Unreleased** as changes merge; a releas
 
 ## [Unreleased]
 
+### Added
+- A [repository safety and quality audit](docs/audits/2026-11-30.md), with confirmed gaps, strengths,
+  verification limits, and an offline reproduction script using temporary vaults.
+- Offline security regression tests, private security reporting guidance, and recovery instructions.
+
+### Changed
+- Exclusions always add to mandatory defaults. Use folder names or vault-relative subtree paths
+  without leading/trailing slashes, empty components, `.` or `..`.
+- New changes retain original note versions and full text in private state for recovery. Storage
+  grows until you reconcile and manually prune retained versions; see the README recovery guide.
+
+### Fixed
+- Enforce nested private subtrees, mandatory exclusions for every provider, guarded conventions,
+  safe directory discovery, and current policy on stale search results. Purge excluded index rows
+  before embedding work can fail.
+- Harden apply and undo against symlinked paths and temporary files, serialize writers, retain
+  recoverable source versions, preserve restrictive permission modes, and sync data and directories.
+  New recovery metadata is additive; older undo records remain supported.
+- Refuse CRLF/mixed-ending notes before changes, recover earlier undo history after a torn final
+  record, and report complete/middle corruption with a repair route.
+- Restore ledger state after resumed undo and refuse ACLs inherited at a destination.
+- Make type-checker environment discovery explicit without expanding the error baseline.
+
 ## [0.1.0] - unreleased
 
 The first release.

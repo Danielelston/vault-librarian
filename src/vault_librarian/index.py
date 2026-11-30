@@ -19,7 +19,7 @@ import numpy as np
 
 from vault_librarian.schemas import vault_folders
 from vault_librarian.vault import INBOX, Note, Vault
-from vault_librarian.writer import STATE_DIR, sha256
+from vault_librarian.writer import prepare_state_file, sha256
 
 INDEX_NAME = "index.sqlite"
 MAX_CHUNK_CHARS = 1500
@@ -129,8 +129,8 @@ class Index:
         self.vault = vault
         self.embedder = embedder
         self.model_name = model_name
-        self.path = path or vault.root / STATE_DIR / INDEX_NAME
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path or vault.state_file(INDEX_NAME)
+        prepare_state_file(self.path)
         self.conn = sqlite3.connect(self.path)
         self.conn.executescript(SCHEMA)
         self._matrix: np.ndarray | None = None
@@ -165,6 +165,13 @@ class Index:
 
         known = dict(self.conn.execute("SELECT path, sha FROM notes"))
         counts = {"added": 0, "updated": 0, "removed": 0, "unchanged": 0, "chunks": 0}
+        # Purge forbidden rows before embeddings or callbacks can fail/cancel this update.
+        forbidden = {rel for rel in known if self.vault.is_excluded(self.vault.root / rel)}
+        with self.conn:
+            for rel in forbidden:
+                self.conn.execute("DELETE FROM notes WHERE path=?", (rel,))
+                self.conn.execute("DELETE FROM chunks WHERE path=?", (rel,))
+        self._matrix = None
         seen: set[str] = set()
         for rel in indexable(self.vault):
             seen.add(rel)
@@ -250,7 +257,7 @@ class Index:
         skip = set(exclude) | self.vault.held_out_paths
         best: dict[str, tuple[float, str]] = {}
         for (path, heading), score in zip(self._rows, sims.tolist(), strict=True):
-            if path in skip:
+            if path in skip or self.vault.is_excluded(self.vault.root / path):
                 continue
             if path not in best or score > best[path][0]:
                 best[path] = (score, heading)
