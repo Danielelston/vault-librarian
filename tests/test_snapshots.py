@@ -57,17 +57,24 @@ def text(app, selector):
 def app_on(vault, start="home"):
     from vault_librarian.home import LibrarianApp
 
-    return LibrarianApp(demo.context(vault), start=start,
-                        batch=demo.BATCH if start == "inbox" else None)
+    return LibrarianApp(
+        demo.context(vault), start=start, batch=demo.BATCH if start == "inbox" else None
+    )
 
 
 async def home_loaded(pilot):
     from vault_librarian.home import HomeScreen
 
     app = pilot.app
-    await until(pilot, lambda: isinstance(app.screen, HomeScreen)
-                and "waiting" in text(app, "#inbox-line") and "loaded" in text(app, "#models")
-                and "checking" not in text(app, "#health"))
+    await until(
+        pilot,
+        lambda: (
+            isinstance(app.screen, HomeScreen)
+            and "waiting" in text(app, "#inbox-line")
+            and "loaded" in text(app, "#models")
+            and "checking" not in text(app, "#health")
+        ),
+    )
     await pilot.pause(0.5)
 
 
@@ -90,8 +97,7 @@ async def proposal_ready(pilot):
 
 
 def test_inbox(vault, snap_compare):
-    assert snap_compare(app_on(vault, "inbox"), terminal_size=(150, 44),
-                        run_before=proposal_ready)
+    assert snap_compare(app_on(vault, "inbox"), terminal_size=(150, 44), run_before=proposal_ready)
 
 
 async def edit_form(pilot):

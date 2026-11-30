@@ -18,8 +18,9 @@ ENV_EXAMPLE = (ROOT / ".env.example").read_text(encoding="utf-8")
 
 def setting_defaults() -> dict[str, object]:
     """Every setting as its environment variable, with its default."""
-    return {f"LIBRARIAN_{name.upper()}": field.default
-            for name, field in Settings.model_fields.items()}
+    return {
+        f"LIBRARIAN_{name.upper()}": field.default for name, field in Settings.model_fields.items()
+    }
 
 
 def shown(default: object) -> str:
@@ -48,8 +49,11 @@ def test_env_example_lists_every_setting_with_its_default():
     listed = dict(re.findall(r"^#? ?(LIBRARIAN_[A-Z_]+)=(.*)$", ENV_EXAMPLE, flags=re.M))
     defaults = setting_defaults()
     assert set(listed) == set(defaults), "settings in config.py vs .env.example differ"
-    wrong = {k: (listed[k], shown(v)) for k, v in defaults.items()
-             if v not in (None, ()) and listed[k] != shown(v)}  # no default: an example value
+    wrong = {
+        k: (listed[k], shown(v))
+        for k, v in defaults.items()
+        if v not in (None, ()) and listed[k] != shown(v)
+    }  # no default: an example value
     assert not wrong, f".env.example shows another default (listed, actual): {wrong}"
 
 

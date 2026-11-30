@@ -68,8 +68,14 @@ async def take(out: Path) -> list[Path]:
 
     app = LibrarianApp(demo.context(vault))
     async with app.run_test(size=WIDE) as pilot:
-        await until(pilot, lambda: isinstance(app.screen, HomeScreen)
-                    and "waiting" in text(app, "#inbox-line") and "loaded" in text(app, "#models"))
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HomeScreen)
+                and "waiting" in text(app, "#inbox-line")
+                and "loaded" in text(app, "#models")
+            ),
+        )
         await pilot.pause(1.0)
         save(app, "home")
         await pilot.press("q")
@@ -131,8 +137,13 @@ async def take(out: Path) -> list[Path]:
 
 
 def browser() -> str:
-    for name in (os.environ.get("CHROMIUM", ""), "chromium", "google-chrome-stable",
-                 "google-chrome", "chrome"):
+    for name in (
+        os.environ.get("CHROMIUM", ""),
+        "chromium",
+        "google-chrome-stable",
+        "google-chrome",
+        "chrome",
+    ):
         if name and (found := shutil.which(name)):
             return found
     raise SystemExit("needs Chromium (or set CHROMIUM) to render the SVGs")
@@ -152,10 +163,20 @@ def png(svg: Path, dest: Path) -> Path:
     local = dest.with_suffix(".tmp.svg")
     local.write_text(text, encoding="utf-8")
     try:
-        subprocess.run([browser(), "--headless=new", "--disable-gpu", "--hide-scrollbars",
-                        "--force-device-scale-factor=1", f"--window-size={int(w)},{int(h) + 1}",
-                        f"--screenshot={dest}", local.as_uri()],
-                       check=True, capture_output=True)
+        subprocess.run(
+            [
+                browser(),
+                "--headless=new",
+                "--disable-gpu",
+                "--hide-scrollbars",
+                "--force-device-scale-factor=1",
+                f"--window-size={int(w)},{int(h) + 1}",
+                f"--screenshot={dest}",
+                local.as_uri(),
+            ],
+            check=True,
+            capture_output=True,
+        )
     finally:
         local.unlink()
     return dest
@@ -169,8 +190,10 @@ def gif(frames: list[Path], dest: Path, width: int = 1200) -> None:
     args = []
     for frame, delay in zip(frames, delays, strict=True):
         args += ["-delay", str(delay), str(frame)]
-    subprocess.run(["magick", *args, "-resize", f"{width}x", "-layers", "Optimize",
-                    "-loop", "0", str(dest)], check=True)
+    subprocess.run(
+        ["magick", *args, "-resize", f"{width}x", "-layers", "Optimize", "-loop", "0", str(dest)],
+        check=True,
+    )
 
 
 def shots(out: Path) -> None:
