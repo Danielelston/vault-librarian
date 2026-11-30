@@ -299,7 +299,7 @@ class HomeScreen(Screen):
     /* Activity sits under the cards, or at the bottom of a chart column with room (see
        place_activity). One panel per spot, all showing the same events; one is visible. */
     HomeScreen .card.activity-away { display: none; height: 1fr; min-height: 8; margin: 0; }
-    HomeScreen .activity-away Timeline { height: 1fr; }
+    HomeScreen .card.activity-away Timeline { height: 1fr; }  /* beats `.card Static` below */
     HomeScreen.act-col1 #activity, HomeScreen.act-col2 #activity { display: none; }
     HomeScreen.act-col1 #cards, HomeScreen.act-col2 #cards { max-height: 100%; }
     HomeScreen.act-col1 #activity-col1, HomeScreen.act-col2 #activity-col2 { display: block; }
@@ -313,7 +313,7 @@ class HomeScreen(Screen):
     HomeScreen .card.warn { border: round $warning; }
     HomeScreen .chart { display: none; height: auto; }
     HomeScreen.-medium .chart, HomeScreen.-large .chart { display: block; }
-    HomeScreen Sparkline { height: 2; }
+    HomeScreen Sparkline, HomeScreen .card Sparkline.chart { height: 2; }  /* beats `.chart` */
     HomeScreen Sparkline.lat { height: 3; }
     HomeScreen .panel { border: round $panel-lighten-2; padding: 0 1; height: auto; }
     HomeScreen .panel Static, HomeScreen .card Static { height: auto; }
