@@ -1,0 +1,74 @@
+name: Release
+
+# Publishes to PyPI when a version tag (v0.2.0) is pushed, using PyPI trusted publishing: no API
+# token is stored anywhere. Run by hand (Actions > Release > Run workflow) to publish the current
+# commit to TestPyPI instead. One-time setup and the release steps are in RELEASING.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, check and publish
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.event_name == 'push' && 'pypi' || 'testpypi' }}
+    permissions:
+      contents: write  # the GitHub release
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+
+      - name: Lint and test
+        run: |
+          uv sync --locked
+          uv run ruff check
+          uv run pytest -q
+
+      - name: Read the version
+        id: version
+        run: echo "version=$(uv run python -c 'import vault_librarian as v; print(v.__version__)')" >> "$GITHUB_OUTPUT"
+
+      - name: The tag, the version and the changelog agree
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME but version $VERSION"; exit 1; }
+          grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "no '## [$VERSION]' in CHANGELOG.md"; exit 1; }
+
+      - name: Build
+        run: uv build
+
+      - name: Smoke-test the wheel in a clean environment
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          uv venv -p 3.13 "$RUNNER_TEMP/smoke"
+          VIRTUAL_ENV="$RUNNER_TEMP/smoke" uv pip install dist/*.whl
+          test "$("$RUNNER_TEMP/smoke/bin/vlib" version)" = "$VERSION"
+          "$RUNNER_TEMP/smoke/bin/librarian" --help > /dev/null
+
+      - name: Publish to TestPyPI
+        if: github.event_name == 'workflow_dispatch'
+        run: uv publish --trusted-publishing always --publish-url https://test.pypi.org/legacy/
+
+      - name: Publish to PyPI
+        if: github.event_name == 'push'
+        run: uv publish --trusted-publishing always
+
+      - name: GitHub release with this version's changelog
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} /^\[[^]]+\]: / {next} on' \
+            CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md

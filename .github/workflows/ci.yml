@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays: catches a new dependency release that breaks an installed copy
 
 permissions:
   contents: read
@@ -31,3 +33,27 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run pytest -q
+
+  # An installed copy (pip, pipx, uv tool) ignores uv.lock and resolves anything in pyproject.toml's
+  # ranges. Test the built wheel at both ends: the oldest versions allowed and the newest.
+  deps:
+    name: Dependency range (${{ matrix.resolution }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        resolution: [lowest-direct, highest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - name: Install the wheel at the ${{ matrix.resolution }} versions, then test it
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/venv
+        run: |
+          uv venv -p 3.13 "$VIRTUAL_ENV"
+          uv pip install --resolution ${{ matrix.resolution }} -r pyproject.toml "pytest>=8"
+          uv build --wheel -o "$RUNNER_TEMP/dist"
+          uv pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
+          uv pip list
+          # Run from outside the checkout, so the tests import the installed wheel, not src/.
+          cd "$RUNNER_TEMP" && "$VIRTUAL_ENV/bin/python" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/tests"

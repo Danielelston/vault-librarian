@@ -8,9 +8,9 @@ undone.
 It runs on [Ollama](https://ollama.com). It needs no API keys, has no metered spend, and your notes never
 leave the machine.
 
-![The home screen: Inbox, History, Index and Audit cards, with charts of how often proposals are taken as is, where notes went, eval results and proposal times](docs/media/home.png)
+![The home screen: Inbox, History, Index and Audit cards, with charts of how often proposals are taken as is, where notes went, eval results and proposal times](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/home.png)
 
-<sub>Screenshots are from [`examples/vault/`](examples/vault), an invented PARA vault, with a scripted model
+<sub>Screenshots are from [`examples/vault/`](https://github.com/Danielelston/vault-librarian/tree/main/examples/vault), an invented PARA vault, with a scripted model
 standing in for Ollama (`scripts/media.py`). No real vault is shown.</sub>
 
 ## What it does
@@ -97,7 +97,7 @@ ollama pull qwen3:8b
 ollama pull nomic-embed-text
 ```
 
-**3. Try it on the example vault (optional).** [`examples/vault/`](examples/vault) is an invented vault with
+**3. Try it on the example vault (optional).** [`examples/vault/`](https://github.com/Danielelston/vault-librarian/tree/main/examples/vault) is an invented vault with
 notes waiting in its Inbox. Work on a copy; nothing you do there touches your own notes.
 
 ```bash
@@ -294,11 +294,11 @@ The Inbox page (`1`, or `librarian inbox` to go straight there) is where notes a
 on the left, each marked with its state. The note on screen shows the proposed change above the note's own
 text.
 
-![The Inbox page: notes on the left, and the proposed move, properties and related links above the note](docs/media/inbox.png)
+![The Inbox page: notes on the left, and the proposed move, properties and related links above the note](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/inbox.png)
 
 Approving a note, submitting, then undoing it from History:
 
-![Animation: mark a note approved, submit with ctrl+s, see it applied, then undo it from the History page](docs/media/file-and-undo.gif)
+![Animation: mark a note approved, submit with ctrl+s, see it applied, then undo it from the History page](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/file-and-undo.gif)
 
 - **Answers are marked first, then submitted.** `a` approve, `r` reject, `s` skip, `p` park and (for a
   note made in place) `k` keep as is mark the note and move to the next one. Nothing is sent until you
@@ -329,7 +329,7 @@ The History page (`2`) lists every applied change from the undo log, grouped by 
 Undone changes stay listed, struck through. The panel on the right shows the highlighted change: where
 the note came from and went, the frontmatter it changed (before → after) and the Related links it added.
 
-![The History page: applied changes grouped by batch, one struck through as undone, and the highlighted change's frontmatter and links on the right](docs/media/history.png)
+![The History page: applied changes grouped by batch, one struck through as undone, and the highlighted change's frontmatter and links on the right](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/history.png)
 
 - **`u`** undoes the newest change, **`enter`** the highlighted change, or the whole batch when a batch
   row is highlighted.
@@ -347,7 +347,7 @@ notes, the embedding model, and when it was last updated. Below that it lists wh
 since the last update, notes changed since they were embedded, notes gone from the vault, and folders
 that appeared (or went) since the last update.
 
-![The Index page: the index is up to date, with the vault's folders and note counts on the right](docs/media/index.png)
+![The Index page: the index is up to date, with the vault's folders and note counts on the right](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/index.png)
 
 - **`u`** updates the index with a progress bar, embedding only what changed. It is the same update as
   `librarian index`. **`c`** cancels after the note being embedded; what was embedded is kept, and the
@@ -366,7 +366,7 @@ The Audit page (`4`) checks the notes that were already in the vault when the li
 the backlog it never filed or reviewed. Each is checked against your conventions doc, with the same
 rules a proposal must pass, and no model call:
 
-![The Audit page: older notes with missing properties, and the fix the facts decide](docs/media/audit.png)
+![The Audit page: older notes with missing properties, and the fix the facts decide](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/audit.png)
 
 - a `type` that is missing or not in the conventions (`Design` → `design` when the match is clear);
 - tags that are not kebab-case (`Home Lab` → `home-lab`);
@@ -396,7 +396,7 @@ The librarian follows your vault's folders, but you own them. The model may sugg
 not exist yet, and you may type any folder in the edit form. Where a new folder departs from the
 structure your vault already has, it says how, and lets you decide:
 
-![The edit form with a new folder typed in: it says the folder is created on submit and warns that it is new under Resources](docs/media/edit.png)
+![The edit form with a new folder typed in: it says the folder is created on submit and warns that it is new under Resources](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/edit.png)
 
 - a new top-level folder, or several new levels at once;
 - a new project or area;
@@ -572,9 +572,13 @@ uv run python scripts/media.py shots docs/media   # regenerate every image
 uv run python scripts/media.py demo /tmp/demo     # the vault with that history, to try the UI on
 ```
 
+Changes are listed in [`CHANGELOG.md`](https://github.com/Danielelston/vault-librarian/blob/main/CHANGELOG.md).
+How releases are versioned, published to PyPI and kept installable is in
+[`RELEASING.md`](https://github.com/Danielelston/vault-librarian/blob/main/RELEASING.md).
+
 Coding agents: the project's rules for agents (never write to a real vault, the single write path, no
-personal details in the repo) are in [`AGENTS.md`](AGENTS.md). `CLAUDE.md` imports it.
+personal details in the repo) are in [`AGENTS.md`](https://github.com/Danielelston/vault-librarian/blob/main/AGENTS.md). `CLAUDE.md` imports it.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/Danielelston/vault-librarian/blob/main/LICENSE).

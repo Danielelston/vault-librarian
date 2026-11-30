@@ -12,6 +12,14 @@ User-facing docs: `README.md`.
 - Nothing personal in the repo: vault paths and private folder names belong in the user's
   `.env` or `~/.config/vault-librarian/.env`.
 
+## Releases
+- The version lives only in `src/vault_librarian/__init__.py`. Note user-facing changes under
+  **Unreleased** in `CHANGELOG.md`. Release steps, version rules and dependency ranges: `RELEASING.md`.
+- Upgrades run over existing `.librarian/` state: never rename or drop a field old records have, and never
+  make an earlier change impossible to undo.
+- Runtime dependencies keep a tested floor and a ceiling below the next major (installed copies ignore
+  `uv.lock`).
+
 ## Commands
 `uv sync` · `uv run pytest` · `uv run ruff check` · `uv run librarian --help`
 
