@@ -10,8 +10,8 @@ leave the machine.
 
 ![The home screen: Inbox, History, Index and Audit cards, with charts of how often proposals are taken as is, where notes went, eval results and proposal times](docs/media/home.png)
 
-<sub>Screenshots are from a demo vault of made-up notes with a scripted model (`scripts/media.py`), not a real
-vault.</sub>
+<sub>Screenshots are from [`examples/vault/`](examples/vault), an invented PARA vault, with a scripted model
+standing in for Ollama (`scripts/media.py`). No real vault is shown.</sub>
 
 ## What it does
 
@@ -519,14 +519,16 @@ Language models and embeddings are scripted fakes.
 GitHub Actions runs the same tests and `ruff`, plus a [TruffleHog](https://github.com/trufflesecurity/trufflehog)
 secret scan, on every pull request and push to `main`.
 
-The screenshots in this README are made by `scripts/media.py`. It builds a demo vault from the test
-fixtures, gives it two weeks of history by running the real graph with a scripted model and clock, and
-drives the terminal UI headless. It needs Chromium (to render Textual's SVG screenshots) and ImageMagick
+`examples/vault/` is an invented PARA vault (three projects, five areas, recipes, reading notes, an archive,
+a `Private/` folder and a conventions doc) for trying the librarian without your own notes. The screenshots
+in this README are made from it by `scripts/media.py`. It copies the vault, files the notes in
+`examples/arrivals/` over two weeks of history by running the real graph with a scripted model and clock,
+and drives the terminal UI headless. It needs Chromium (to render Textual's SVG screenshots) and ImageMagick
 (for the animation), and no network or Ollama:
 
 ```bash
 uv run python scripts/media.py shots docs/media   # regenerate every image
-uv run python scripts/media.py demo /tmp/demo     # just the demo vault: LIBRARIAN_VAULT_ROOT=/tmp/demo librarian
+uv run python scripts/media.py demo /tmp/demo     # the vault with that history, to try the UI on
 ```
 
 Coding agents: the project's rules for agents (never write to a real vault, the single write path, no

@@ -3,10 +3,11 @@
     uv run python scripts/media.py demo DIR       # a demo vault at DIR (must not exist)
     uv run python scripts/media.py shots OUT      # demo vault in a temp dir, screenshots into OUT
 
-Everything comes from the test fixture vault plus the made-up notes below. Two weeks of history are
-made by running the real graph, writer and logs with a scripted model and a scripted clock, so the
-home charts, History and the activity panel show what they would after real use. No network, no
-Ollama, and never a real vault: the demo vault is always a fresh directory.
+Everything comes from the invented example vault in `examples/vault/` (filed notes and an Inbox) and
+the notes in `examples/arrivals/`, which arrive and are filed over two weeks by running the real
+graph, writer and logs with a scripted model and a scripted clock. So the home charts, History and
+the activity panel show what they would after real use. No network, no Ollama, and never a real
+vault: the demo vault is always a fresh copy.
 """
 
 import argparse
@@ -22,21 +23,21 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "tests"))  # the scripted model and embedder the tests use
+sys.path.insert(0, str(REPO / "tests"))  # the scripted model the tests use
 
 from langchain_core.messages import AIMessage  # noqa: E402
 
-from fakes import FIXTURE_EXCLUDES, FakeModel  # noqa: E402
+from fakes import FakeModel  # noqa: E402
 from vault_librarian.activity import ActivityLog  # noqa: E402
 from vault_librarian.schemas import ProposalDraft  # noqa: E402
 from vault_librarian.vault import Vault  # noqa: E402
 
-FIXTURE = REPO / "tests" / "fixtures" / "vault"
 NOW = datetime(2026, 11, 27, 16, 40)  # the demo's "now": fixed so the images are reproducible
 MODEL = "qwen3:8b"
 SIZE = (150, 44)  # terminal columns x rows for each screenshot
 WIDE = (200, 58)  # the home screen with both chart columns
-SMALL = (120, 26)
+SMALL = (140, 26)  # the Index and Audit pages, and the edit form, are short
+FORM = (150, 30)
 
 
 # ---- the scripted clock -------------------------------------------------------------------
@@ -57,29 +58,27 @@ def at(moment: datetime) -> None:
 time.strftime = _strftime  # the librarian stamps its logs with time.strftime
 
 
-# What a real embedding model gets right and the tests' bag-of-words fake does not: notes on one
-# topic are near each other. Enough for the demo's related links to make sense.
-TOPICS = {
-    "homelab": "proxmox cluster nas backup backups snapshots ups router firmware vlans grafana "
-               "disk pool pools node vms ceph homelab monitoring",
-    "garden": "garden beds bed tomato tomatoes compost seeds seed peas garlic plant harvest "
-              "pruning apple greenhouse grew",
-    "recipes": "dough sourdough recipe bake oil hydration butter chilli curry egg rolls pizza "
-               "focaccia beans paprika proof",
-    "alpha": "alpha onboarding offline pricing screens import release checklist",
-    "beta": "beta rollout deploy sync conflict conflicts metrics rollback protocol devices",
-}
-TOPIC_OF = {w: n for n, words in enumerate(TOPICS.values()) for w in words.split()}
+STOP = frozenset("""a an and are as at be before but by can for from has have how if in into is it
+its no not of on one or so than that the then there these this to up use was what when where which
+while with without you your we our i my me after all any each every more most new only other same
+some""".split())
 
 
-class TopicEmbedder:
+class WordEmbedder:
+    """Bag of content words (stop words dropped), hashed into a wide vector. Unlike the tests' fake,
+    notes that share vocabulary come out near each other, so the demo's related links make sense."""
+
+    DIM = 2048
+
     def _vec(self, text):
         import re
+        import zlib
 
-        v = [0.05] * (len(TOPICS) + 1)  # a little of everything, so no vector is zero
-        for word in re.findall(r"[a-z0-9]+", text.lower()):
-            if word in TOPIC_OF:
-                v[TOPIC_OF[word]] += 1.0
+        v = [0.0] * self.DIM
+        v[0] = 0.01  # never a zero vector
+        for word in re.findall(r"[a-z][a-z0-9-]+", text.lower()):
+            if word not in STOP and word not in {"search", "document", "query"}:
+                v[1 + zlib.crc32(word.encode()) % (self.DIM - 1)] += 1.0
         return v
 
     def embed_documents(self, texts):
@@ -91,16 +90,24 @@ class TopicEmbedder:
 
 # Reasons the scripted model gives for links it keeps: (note title, linked note title) -> reason.
 REASONS = {
-    ("Proxmox upgrade", "Proxmox backup"): "the backup to check before upgrading",
-    ("Proxmox upgrade", "Backup rotation"): "which snapshots to keep",
-    ("Proxmox upgrade", "UPS shutdown"): "same cluster",
+    ("Proxmox 9.1 upgrade", "Backup rotation"): "the snapshot to take first",
+    ("Proxmox 9.1 upgrade", "Proxmox cluster"): "the cluster being upgraded",
+    ("Proxmox 9.1 upgrade", "UPS shutdown"): "same nodes",
+    ("Sync conflicts", "Bed layout model"): "the plantings that can conflict",
 }
+
+
+def home_of(folder: str) -> str:
+    """The project or area a folder belongs to (`Projects/x/Design` -> `Projects/x`), or itself."""
+    parts = folder.strip("/").split("/")
+    return "/".join(parts[:2]) if parts[0] in ("Projects", "Areas", "Resources") else folder
 
 
 class ByNote:
     """A scripted decider that answers by the note in the prompt, so the order notes are proposed
     in does not matter. `drafts`: note title -> draft; anything else gets `fallback`. Like a good
-    model, it keeps the related-link candidates filed where the note is going and vetoes the rest.
+    model, it keeps the related-link candidates from the project, area or topic the note is going to
+    and vetoes the rest.
     """
 
     def __init__(self, drafts, fallback):
@@ -117,7 +124,7 @@ class ByNote:
         d = self.drafts[title] if title else self.fallback
         listed = text.rsplit("Candidate related notes", 1)[-1] if "Candidate" in text else ""
         candidates = re.findall(r"^\d+\. (.+\.md)$", listed, flags=re.M)
-        keep = [c for c in candidates if c.startswith(d.dest_folder + "/")]
+        keep = [c for c in candidates if c.startswith(home_of(d.dest_folder) + "/")]
         related = [RelatedLink(path=c, reason=REASONS[title, Path(c).stem])
                    for c in keep if (title, Path(c).stem) in REASONS]
         return d.model_copy(update={"unrelated": [c for c in candidates if c not in keep],
@@ -139,21 +146,8 @@ class DemoLog(ActivityLog):
         super().proposed(batch, path, pending, self.rng.uniform(9.0, 26.0))
 
 
-# ---- the made-up notes ----------------------------------------------------------------------
+# ---- the scripted answers ---------------------------------------------------------------------
 
-# Filed already: folders the conventions doc does not list but the vault has, so proposals have
-# somewhere to go and the Index and Audit pages have something to show.
-FILED = {
-    "Areas/Garden/Garden — Index.md": ("index", "garden", "# Garden\nBeds, seeds and what grew."),
-    "Areas/Garden/Raised beds.md": ("note", "garden", "# Raised beds\nFour beds, 1.2 m wide."),
-    "Areas/Homelab/NAS layout.md": (None, None, "# NAS layout\nPools, datasets and snapshots."),
-    "Resources/Recipes/Sourdough.md": ("how-to", None, "# Sourdough\n75% hydration, cold proof."),
-    "Resources/Recipes/Chilli.md": (None, None, "# Chilli\nThree beans, smoked paprika."),
-    "Projects/alpha/Ops/Alpha release checklist.md": ("ops", "alpha", "# Release checklist\nTag."),
-    "Projects/beta/Design/Beta sync protocol.md": ("design", "beta", "# Sync protocol\nCRDTs?"),
-}
-
-# (title, body, draft, what the human did). Filed over the two weeks before NOW.
 D = ProposalDraft
 
 
@@ -162,99 +156,90 @@ def draft(folder, kind, conf, why, project=None, area=None, tags=(), status="dra
              tags=list(tags), rationale=why, confidence=conf)
 
 
+def area(name, kind, conf, why, tags=()):
+    return draft(f"Areas/{name}", kind, conf, why, area=name.lower(), tags=tags)
+
+
+def project(path, kind, conf, why, tags=()):
+    return draft(f"Projects/{path}", kind, conf, why, project=path.split("/")[0], tags=tags)
+
+
+def recipe(conf, why, tags=()):
+    return draft("Resources/Recipes", "recipe", conf, why, tags=tags)
+
+
+# Notes in examples/arrivals/, filed over the two weeks before NOW: (title, answer, what the human
+# did). Two batches a week or so, as a person would.
 HISTORY = [
-    ("Backup rotation", "Keep 7 daily, 4 weekly, 6 monthly snapshots on the NAS.",
-     draft("Areas/Homelab", "ops", 0.86, "Backup policy for the homelab NAS.", area="homelab",
-           tags=["backup"]), "approve"),
-    ("Tomato varieties", "Sungold, San Marzano and a cherry for the greenhouse.",
-     draft("Areas/Garden", "note", 0.81, "Planting notes for the garden.", area="garden"),
+    ("Tomato varieties", area("Garden", "reference", 0.84, "Varieties for the greenhouse border; "
+     "sits with the other garden notes.", ["tomatoes"]), "approve"),
+    ("Router firmware", area("Homelab", "todo", 0.81, "A task for the home network; the VLAN notes "
+     "are in Homelab."), "approve"),
+    ("Offline mode", project("garden-planner/Design", "design", 0.62, "A feature design for an "
+     "app; the garden planner is the app project with a Design folder."), "edit"),
+    ("Pizza dough", recipe(0.93, "A recipe; the conventions put every recipe in Resources/Recipes.",
+     ["baking"]), "approve"),
+    ("Book list from lunch", draft("Resources/Reading", "reference", 0.44, "Book "
+     "recommendations; closest to the reading list.", tags=["books"]), "reject"),
+    ("Grafana alerts", area("Homelab", "ops", 0.86, "Alerting for the NAS pools and nodes.",
+     ["monitoring"]), "approve"),
+    ("Pruning the apples", area("Garden", "how-to", 0.88, "Winter pruning for the apple trees."),
      "approve"),
-    ("Alpha onboarding flow", "Three screens: welcome, import, first sync.",
-     draft("Projects/alpha/Design", "design", 0.78, "A screen flow for the alpha app.",
-           project="alpha"), "approve"),
-    ("Focaccia", "Same dough as the sourdough, more oil, dimple it.",
-     draft("Resources/Recipes", "how-to", 0.9, "A recipe, filed with the others.",
-           tags=["baking"]), "approve"),
-    ("Beta rollout plan", "Staged: 5%, 25%, everyone. Watch error rates.",
-     draft("Projects/beta/Design", "design", 0.55, "Planning for the beta release.",
-           project="beta"), "edit"),
-    ("Router firmware", "Update to 24.10 once the bug with VLANs is fixed.",
-     draft("Areas/Homelab", "todo", 0.72, "A homelab task.", area="homelab"), "approve"),
-    ("Book list", "Things people recommended this month.",
-     draft("Resources", "note", 0.41, "Unclear; general reference.", tags=["books"]), "reject"),
-    ("Compost bins", "Two-bin system, turn every fortnight.",
-     draft("Areas/Garden", "how-to", 0.83, "Garden how-to.", area="garden"), "approve"),
-    ("Alpha pricing", "Free for one vault, paid for sync.",
-     draft("Projects/alpha/Design", "idea", 0.64, "A product idea for alpha.", project="alpha"),
+    ("Bank CSV quirks", project("home-budget/Design", "design", 0.79, "Importer details for the "
+     "home budget app."), "approve"),
+    ("Splitting bills", area("Finances", "reference", 0.58, "A rule for shared money; no envelope "
+     "design note mentions sharing yet."), "edit"),
+    ("Compost thermometer", area("Garden", "log", 0.76, "A reading from the compost bays."),
      "approve"),
-    ("Beta deploy rollback", "kubectl rollout undo, then check the queue drains.",
-     draft("Projects/beta/Ops", "ops", 0.88, "Ops runbook step for beta.", project="beta",
-           tags=["runbook"]), "approve"),
-    ("Pizza dough", "Tipo 00, 65% hydration, 48 h in the fridge.",
-     draft("Resources/Recipes", "how-to", 0.91, "Another recipe.", tags=["baking"]), "approve"),
-    ("Grafana alerts", "Disk over 85% on any pool pages me.",
-     draft("Areas/Homelab", "ops", 0.8, "Monitoring for the homelab.", area="homelab",
-           tags=["monitoring"]), "approve"),
-    ("Seed order", "Order before February: peas, beans, chard.",
-     draft("Areas/Garden", "todo", 0.77, "A garden task.", area="garden"), "skip"),
-    ("Alpha offline mode", "Queue writes, replay on reconnect, show a badge.",
-     draft("Projects/alpha/Design", "design", 0.84, "Design for an alpha feature.",
-           project="alpha"), "approve"),
-    ("Curry paste", "Lemongrass, galangal, chillies, shrimp paste.",
-     draft("Resources/Recipes", "how-to", 0.89, "A recipe.", tags=["cooking"]), "approve"),
-    ("UPS shutdown", "NUT on the NAS, clients shut down at 30% battery.",
-     draft("Areas/Homelab", "how-to", 0.82, "A homelab how-to.", area="homelab"), "approve"),
-    ("Beta metrics", "Daily active vaults, sync conflicts per 1k writes.",
-     draft("Projects/beta/Design", "design", 0.61, "Metrics for beta.", project="beta"), "edit"),
-    ("Pruning", "Apple trees in late winter, never in frost.",
-     draft("Areas/Garden", "how-to", 0.85, "Garden how-to.", area="garden"), "approve"),
+    ("Seed order", area("Garden", "todo", 0.8, "A garden task with a deadline."), "skip"),
+    ("Cabinet handles", project("kitchen-renovation", "reference", 0.83, "A fitting for the "
+     "kitchen renovation."), "approve"),
+    ("Curry night", recipe(0.71, "A meal plan built on the green curry paste recipe.",
+     ["thai"]), "approve"),
+    ("Interval sessions", area("Health", "reference", 0.87, "Part of the running plan.",
+     ["running"]), "approve"),
+    ("Certificate renewal", area("Homelab", "reference", 0.82, "About the reverse proxy's "
+     "certificates."), "approve"),
+    ("Printable bed plan", project("garden-planner/Design", "design", 0.77, "A feature the "
+     "allotment club asked for at the kickoff."), "approve"),
+    ("Lightning talk", area("Career", "idea", 0.85, "A talk idea, like the others in Career."),
+     "approve"),
+    ("Bread rolls", recipe(0.92, "A recipe.", ["baking"]), "approve"),
+    ("Restore test November", area("Homelab", "log", 0.83, "The monthly restore test from the "
+     "backup rotation note."), "approve"),
+    ("Worktop sample", project("kitchen-renovation", "log", 0.8, "A decision for the kitchen "
+     "worktops."), "approve"),
 ]
 
-# The fixture's own Inbox notes: one is filed already, one is a stray thought.
-FALLBACK = draft("Resources", "note", 0.35, "Nothing in it says where it belongs.")
-FIXTURE_DRAFTS = {
-    "Filed note": draft("Projects/alpha/Design", "note", 0.7, "Already marked as alpha.",
-                        project="alpha"),
-    "Loose idea": draft("Resources", "idea", 0.38, "A one-line idea; no project or area fits.",
-                        tags=["idea"]),
-}
-
-UNDONE = "Alpha pricing"  # applied, then undone from History a day later
+UNDONE = "Curry night"  # applied, then undone from History the next day
 PARKED = "Holiday ideas"
 
-# Left in the Inbox for the screenshots: proposed when the app opens.
-WAITING = [
-    ("Proxmox upgrade", "Upgrade the cluster to 9.1 one node at a time. Migrate VMs first, then "
-     "check Ceph health before the next node.\n\nSee the backup note before starting.",
-     draft("Areas/Homelab", "how-to", 0.87, "Step-by-step upgrade for the homelab cluster, next to "
-           "the backup note it refers to.", area="homelab", tags=["proxmox"])),
-    ("Sync conflict UI", "When two devices edit one note, show both and let the user pick.",
-     draft("Projects/beta/Design", "design", 0.74, "A UI design for the beta sync feature.",
-           project="beta", tags=["sync"])),
-    ("Garlic", "Plant in October, harvest when half the leaves are brown.",
-     draft("Areas/Garden", "how-to", 0.82, "Growing notes for the garden.", area="garden")),
-    ("Bread rolls", "Enriched dough: milk, butter, an egg. 12 rolls.",
-     draft("Resources/Recipes", "how-to", 0.9, "A recipe, filed with the others.",
-           tags=["baking"])),
-    ("Weekly review", "Inbox to zero, check the calendar, pick three things.",
-     draft("Resources/Notes", "how-to", 0.48, "A personal routine; no folder fits, so a new one "
-           "under Resources.", tags=["routine"])),
-]
+# Notes waiting in examples/vault/Inbox/: proposed when the app opens.
+WAITING = {
+    "Proxmox 9.1 upgrade": area("Homelab", "how-to", 0.87, "Step-by-step upgrade for the cluster, "
+                                "next to the backup note it says to read first.", ["proxmox"]),
+    "Sync conflicts": project("garden-planner/Design", "design", 0.74, "How the planner handles "
+                              "two people editing one bed plan."),
+    "Garlic": area("Garden", "how-to", 0.86, "Growing notes for the garden."),
+    "Cinnamon buns": recipe(0.94, "A recipe; recipes go in Resources/Recipes.", ["baking"]),
+    "Weekly review": draft("Resources/Routines", "how-to", 0.46, "A personal routine. No folder "
+                           "fits, so a new one under Resources.", tags=["routine"]),
+    "thoughts on the electrician": project("kitchen-renovation", "todo", 0.68, "About the "
+                                           "electrician the kitchen renovation needs."),
+}
+FALLBACK = draft("Resources", "reference", 0.35, "Nothing in it says where it belongs.")
+EXAMPLE = REPO / "examples"
+EXCLUDES = (".obsidian", ".trash", "Attachments", ".librarian", "Private")
 
 
-def note_text(title: str, body: str, kind: str | None = None, project: str | None = None,
-              area: str | None = None, created: str | None = None) -> str:
-    meta = {"type": kind, "project": project, "area": area, "created": created}
-    lines = [f"{k}: {v}" for k, v in meta.items() if v]
-    header = "---\n" + "\n".join(lines) + "\n---\n" if lines else ""
-    return header + (body if body.startswith("#") else f"# {title}\n{body}") + "\n"
-
-
-def write_note(root: Path, rel: str, text: str, when: datetime) -> None:
-    path = root / rel
+def write_note(path: Path, text: str, when: datetime) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     os.utime(path, (when.timestamp(), when.timestamp()))
+
+
+def arrival(title: str) -> str:
+    return (EXAMPLE / "arrivals" / f"{title}.md").read_text(encoding="utf-8")
 
 
 def eval_results(state: Path) -> None:
@@ -282,33 +267,33 @@ def build(root: Path) -> Vault:
 
     if root.exists():
         raise SystemExit(f"{root} exists; the demo vault is always built fresh")
-    shutil.copytree(FIXTURE, root)
+    shutil.copytree(EXAMPLE / "vault", root)
     start = (NOW - timedelta(days=14)).replace(hour=0, minute=0)
-    for rel, (kind, slug, body) in FILED.items():
-        project = slug if rel.startswith("Projects/") else None
-        area = slug if rel.startswith("Areas/") else None
-        write_note(root, rel, note_text("", body, kind, project, area), start - timedelta(days=30))
+    for path in root.rglob("*.md"):  # written well before the librarian arrived
+        os.utime(path, ((start - timedelta(days=30)).timestamp(),) * 2)
+    waiting = {p.name: p.read_text(encoding="utf-8") for p in (root / "Inbox").glob("*.md")}
+    for name in waiting:  # they arrive today, after the history below
+        (root / "Inbox" / name).unlink()
 
-    vault = Vault(root, FIXTURE_EXCLUDES)
+    vault = Vault(root, EXCLUDES)
     log = DemoLog.for_vault(vault, model=MODEL)
     rng = random.Random(3)
     days = sorted(rng.sample(range(13), 9))  # nine days with a batch in the last two weeks
     groups = [HISTORY[i::len(days)] for i in range(len(days))]
-    applied: dict[str, dict] = {}
 
     for day, group in zip(days, groups, strict=True):
         when = start + timedelta(days=day, hours=9 + rng.randint(0, 9), minutes=rng.randint(0, 59))
         at(when - timedelta(hours=3))
-        for title, body, *_ in group:
-            write_note(root, f"Inbox/{title}.md", note_text(title, body), when - timedelta(hours=3))
+        for title, *_ in group:
+            write_note(root / "Inbox" / f"{title}.md", arrival(title), when - timedelta(hours=3))
         log.track_inbox(vault, [n.path for n in vault.inbox()])
         at(when)
         batch = when.strftime("%Y%m%d-%H%M%S")
-        model = scripted({t: d for t, _, d, _ in group})
+        model = scripted({t: d for t, d, _ in group})
         with ExitStack() as stack:
             saver = stack.enter_context(open_checkpointer(vault))
             graph = build_graph(model, vault, approval=True, checkpointer=saver, links=False)
-            for title, _, d, action in group:
+            for title, d, action in group:
                 rel = f"Inbox/{title}.md"
                 advance(graph, batch, rel, log=log)
                 at(when := when + timedelta(seconds=rng.randint(20, 90)))
@@ -316,9 +301,7 @@ def build(root: Path) -> Vault:
                     edits = {"dest_folder": d.dest_folder, "type": d.type, "tags": ["planning"]}
                     advance(graph, batch, rel, {"action": "edit", "edits": edits}, log=log)
                     action = "approve"
-                step = advance(graph, batch, rel, {"action": action}, log=log)
-                if step.values.get("applied"):
-                    applied[title] = step.values["applied"]
+                advance(graph, batch, rel, {"action": action}, log=log)
         log.track_inbox(vault, [n.path for n in vault.inbox()])
 
     # One change undone the day after it was made.
@@ -329,23 +312,22 @@ def build(root: Path) -> Vault:
 
     # One note parked for a week.
     at(NOW - timedelta(days=2))
-    write_note(root, f"Inbox/{PARKED}.md", note_text(PARKED, "Lisbon in spring? Porto?"),
-               NOW - timedelta(days=2, hours=1))
+    write_note(root / "Inbox" / f"{PARKED}.md", arrival(PARKED), NOW - timedelta(days=2, hours=1))
     log.track_inbox(vault, [n.path for n in vault.inbox()])
     park(vault, f"Inbox/{PARKED}.md", NOW - timedelta(days=2))
 
-    # Today's arrivals, waiting for the screenshots.
-    at(NOW - timedelta(hours=1))
-    for n, (title, body, _) in enumerate(WAITING):
-        write_note(root, f"Inbox/{title}.md", note_text(title, body),
-                   NOW - timedelta(hours=1, minutes=10 * n))
-    log.track_inbox(vault, [n.path for n in vault.inbox()])
+    # The example's own Inbox notes arrive over the last day and a half, and wait.
+    for n, (name, text) in enumerate(sorted(waiting.items())):
+        when = NOW - timedelta(hours=34 - 6 * n)
+        at(when)
+        write_note(root / "Inbox" / name, text, when)
+        log.track_inbox(vault, [n.path for n in vault.inbox()])
 
     eval_results(root / STATE_DIR)
     at(NOW - timedelta(days=1))
     from vault_librarian.index import Index
 
-    with Index(vault, TopicEmbedder(), "nomic-embed-text") as index:
+    with Index(vault, WordEmbedder(), "nomic-embed-text") as index:
         index.update()
     at(NOW)
     return vault
@@ -363,8 +345,8 @@ def context(vault: Vault):
     from vault_librarian.triage import open_checkpointer
     from vault_librarian.writer import STATE_DIR
 
-    drafts = {t: d for t, _, d, _ in HISTORY} | {t: d for t, _, d in WAITING} | FIXTURE_DRAFTS
-    embedder = TopicEmbedder()
+    drafts = {t: d for t, d, _ in HISTORY} | WAITING
+    embedder = WordEmbedder()
 
     def setup(stack: ExitStack):
         saver = stack.enter_context(open_checkpointer(vault))
@@ -464,6 +446,7 @@ async def take(out: Path) -> list[Path]:
         await until(pilot, lambda: isinstance(app.screen, HomeScreen))
         await pilot.press("1")
         await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        await pilot.resize_terminal(*FORM)
         await select(pilot, app, "Weekly review")  # no folder fits: the form warns about a new one
         await pilot.press("e")
         await until(pilot, lambda: isinstance(app.screen, EditScreen))
@@ -471,16 +454,17 @@ async def take(out: Path) -> list[Path]:
         save(app, "edit")
         await pilot.press("escape")
         await until(pilot, lambda: isinstance(app.screen, InboxScreen))
+        await pilot.resize_terminal(*SIZE)
 
         # The animation: file a note, then undo it from History.
-        await select(pilot, app, "Proxmox upgrade")
+        await select(pilot, app, "Proxmox 9.1 upgrade")
         save(app, "inbox")
         frame(app)
         await pilot.press("a")
         await pilot.pause(0.3)
         frame(app)
         await pilot.press("ctrl+s")
-        await until(pilot, lambda: state(app, "Proxmox upgrade") == "applied")
+        await until(pilot, lambda: state(app, "Proxmox 9.1 upgrade") == "applied")
         await pilot.pause(0.4)  # on the next note: the list shows ✓, the tally "1 applied"
         frame(app)
         await pilot.press("2")
@@ -497,7 +481,7 @@ async def take(out: Path) -> list[Path]:
         await pilot.pause(0.6)
         frame(app)
 
-        await pilot.resize_terminal(*SMALL)  # the Index and Audit pages are short
+        await pilot.resize_terminal(*SMALL)
         await pilot.press("3")
         await until(pilot, lambda: isinstance(app.screen, IndexPage))
         await pilot.pause(1.0)
