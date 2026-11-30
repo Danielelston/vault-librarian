@@ -1,0 +1,6 @@
+# Commits that `git blame` and GitHub's blame view skip: reformatting, not authorship.
+# Locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format the codebase with ruff, and check it in CI (#15). Mostly formatting; it also added the
+# format check to CI, two doc lines and a clearer timeout message in tests/test_tui.py.
+b7c1ea62b0a3efb75c9131c6aa4fdca4bc365000
