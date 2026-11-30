@@ -55,8 +55,12 @@ jobs:
   # O_NOFOLLOW, hard links, flock, extended attributes, and a case-insensitive filesystem by default.
   # Lint and types are platform-independent and run above.
   macos:
-    name: Tests (macOS)
-    runs-on: macos-15-intel  # TEMPORARY (PR #22): arm64 runners are capacity-constrained
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]  # TEMPORARY (PR #22): both, while debugging
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -70,13 +74,15 @@ jobs:
         continue-on-error: true
         env:
           VL_DEBUG_STATE: "1"
-        run: uv run pytest -q -rs -p no:cacheprovider tests/test_home.py
+        run: |
+          uv run pytest -q -rs -p no:cacheprovider tests/test_security.py -k first_open
+          uv run pytest -q -rs -p no:cacheprovider tests/test_home.py
       - run: uv run pytest -q -rs
       - name: Keep the snapshot report when a UI snapshot test fails
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: snapshot-report-macos
+          name: snapshot-report-${{ matrix.os }}
           path: snapshot_report.html
           if-no-files-found: ignore
 

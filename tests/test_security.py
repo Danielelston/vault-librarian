@@ -637,3 +637,28 @@ def test_case_insensitive_filesystem_cannot_read_private_notes(vault):
             v.read_note(asked)
     with pytest.raises(SendRefused):
         check_targets(v, ["private/Secret.md"])
+
+
+def test_concurrent_first_open_of_a_state_file(tmp_path):
+    """Home and the Inbox page open the ledger at the same moment on first run (seen failing on
+    macOS with FileNotFoundError from an O_CREAT open)."""
+    import threading
+
+    errors = []
+    for n in range(200):
+        path = tmp_path / str(n) / ".librarian" / "ledger.sqlite"
+        barrier = threading.Barrier(8)
+
+        def open_it(path=path, barrier=barrier):
+            barrier.wait()
+            try:
+                writer.prepare_state_file(path)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=open_it) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert not errors, f"{len(errors)} failures, e.g. {errors[:3]}"

@@ -31,8 +31,21 @@ def built():
     demo.remove(SOURCE)
 
 
+# The page bar shows the vault path. Show the Linux one everywhere, so the snapshots do not depend
+# on the temporary folder (macOS's is long, under /private/var/folders, and drops off the bar).
+SHOWN = "/tmp/vault-librarian-snapshots/Vault"
+
+
 @pytest.fixture
-def vault(built):
+def vault(built, monkeypatch):
+    from vault_librarian import home, tui
+
+    root = str((PARENT / "Vault").resolve())
+    monkeypatch.setattr(
+        home,
+        "page_bar",
+        lambda current, detail="": tui.page_bar(current, detail.replace(root, SHOWN)),
+    )
     demo.remove(PARENT)
     PARENT.mkdir(parents=True)
     (PARENT / demo.MARK).touch()
