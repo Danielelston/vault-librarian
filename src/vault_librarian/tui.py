@@ -439,7 +439,7 @@ class InboxScreen(Screen):
         super().__init__()
         self.log_activity = log  # written on the runner thread only (inside advance)
         self.vault = vault
-        self.batch = batch
+        self.batch_id = batch  # not `batch`: Textual's Widget.batch() is a method it calls
         self.items = [Item(path, in_place=path in in_place) for path in targets]
         self.runner = Runner(setup)
         self.facts = VaultFacts.from_vault(vault)  # the edit form's choices, read now (not code)
@@ -467,7 +467,7 @@ class InboxScreen(Screen):
         yield Footer()
 
     def _bar(self) -> Text:
-        bar = page_bar("inbox", f"batch {self.batch} · {len(self.items)} note(s)")
+        bar = page_bar("inbox", f"batch {self.batch_id} · {len(self.items)} note(s)")
         if self.index_warning:
             bar.append(f"    ⚠ {self.index_warning} · 3 Index", "yellow")
         return bar
@@ -546,7 +546,7 @@ class InboxScreen(Screen):
         """Runs on the runner thread; the activity log is only ever written from there."""
         keep = item.path.rsplit("/", 1)[0] if item.in_place else None
         return advance(
-            graph, self.batch, item.path, answer, log=self.log_activity, keep_folder=keep
+            graph, self.batch_id, item.path, answer, log=self.log_activity, keep_folder=keep
         )
 
     def _submit(self, item: Item, priority: int, fn) -> None:
@@ -779,7 +779,7 @@ class InboxScreen(Screen):
         item.state, item.answered = "proposing", False
 
         def rerun(graph):
-            forget(graph, self.batch, item.path)
+            forget(graph, self.batch_id, item.path)
             return self._advance(graph, item)
 
         self._submit(item, NOW, rerun)
@@ -806,7 +806,7 @@ class InboxScreen(Screen):
         self._show()
 
     def result(self) -> Result:
-        result = Result(self.batch)
+        result = Result(self.batch_id)
         for item in self.items:
             if item.state in FINISHED:
                 result.counts[item.state] += 1
