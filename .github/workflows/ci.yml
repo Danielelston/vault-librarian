@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request or branch cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   secrets:
     name: TruffleHog
@@ -17,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0  # the scan covers every commit the push or pull request adds
       - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
         with:
@@ -27,12 +33,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run pytest -q
+      - name: Keep the snapshot report when a UI snapshot test fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: snapshot-report
+          path: snapshot_report.html
+          if-no-files-found: ignore
 
   # An installed copy (pip, pipx, uv tool) ignores uv.lock and resolves anything in pyproject.toml's
   # ranges. Test the built wheel at both ends: the oldest versions allowed and the newest.
@@ -45,15 +60,55 @@ jobs:
         resolution: [lowest-direct, highest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: Install the wheel at the ${{ matrix.resolution }} versions, then test it
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/venv
+          RESOLUTION: ${{ matrix.resolution }}
         run: |
           uv venv -p 3.13 "$VIRTUAL_ENV"
-          uv pip install --resolution ${{ matrix.resolution }} -r pyproject.toml "pytest>=8"
+          uv pip install --resolution "$RESOLUTION" -r pyproject.toml "pytest>=8"
           uv build --wheel -o "$RUNNER_TEMP/dist"
           uv pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
           uv pip list
           # Run from outside the checkout, so the tests import the installed wheel, not src/.
-          cd "$RUNNER_TEMP" && "$VIRTUAL_ENV/bin/python" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/tests"
+          # Snapshots are checked in the locked job: another Textual version may draw differently.
+          cd "$RUNNER_TEMP" && "$VIRTUAL_ENV/bin/python" -m pytest -q -p no:cacheprovider \
+            --ignore "$GITHUB_WORKSPACE/tests/test_snapshots.py" "$GITHUB_WORKSPACE/tests"
+
+  # Security lint for these workflows: tokens left on disk, template injection, over-broad
+  # permissions, unpinned or known-vulnerable actions. Fails the run on any finding.
+  zizmor:
+    name: Workflow security (zizmor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
+        with:
+          advanced-security: false  # report in the job log; no code-scanning upload
+          persona: pedantic
+
+  # Dependabot may only touch uv.lock: the ranges in pyproject.toml are tested floors and ceilings,
+  # changed by hand (RELEASING.md). Its uv support has been reported to raise floors regardless of
+  # `versioning-strategy`, so check rather than trust it.
+  dependabot-ranges:
+    name: Dependabot leaves pyproject.toml alone
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: pyproject.toml unchanged
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --exit-code "$BASE" HEAD -- pyproject.toml || {
+            echo "::error::Dependabot changed pyproject.toml; only uv.lock may change. Edit ranges by hand."
+            exit 1
+          }
