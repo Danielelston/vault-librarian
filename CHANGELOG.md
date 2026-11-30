@@ -11,7 +11,7 @@ they must do when they upgrade. Add to **Unreleased** as changes merge; a releas
 
 ### Added
 - A [repository safety and quality audit](docs/audits/2026-11-30.md), with confirmed gaps, strengths,
-  verification limits, and an offline reproduction script using temporary vaults.
+  and verification limits.
 - Offline security regression tests, private security reporting guidance, and recovery instructions.
 
 ### Changed
