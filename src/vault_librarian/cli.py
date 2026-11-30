@@ -242,7 +242,8 @@ def _ask(pending: dict) -> dict | None:
         if choice == "a" and ok:
             new = pending.get("new_folders") or []
             if new and not typer.confirm(
-                    f"  Create {len(new)} new folder(s): {', '.join(f + '/' for f in new)}?"):
+                f"  Create {len(new)} new folder(s): {', '.join(f + '/' for f in new)}?"
+            ):
                 continue
             return {"action": "approve"}
         if choice == "r":
@@ -418,11 +419,15 @@ def _run_tui(start: str, batch: str | None = None, targets: list[str] | None = N
         app.stop_all()  # however the app ended, let a step in progress (an apply) finish
     if result is None:
         return
-    counts = {k: result.counts.get(k, 0)
-              for k in ("applied", "rejected", "skipped", "parked", "kept", "failed")}
+    counts = {
+        k: result.counts.get(k, 0)
+        for k in ("applied", "rejected", "skipped", "parked", "kept", "failed")
+    }
     if result.unfinished:
-        typer.echo(f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
-                   f"{result.batch} (or open vlib and press 1)")
+        typer.echo(
+            f"Paused, {result.unfinished} note(s) open. Resume with: vlib inbox --batch "
+            f"{result.batch} (or open vlib and press 1)"
+        )
     _summary(counts, result.batch)
 
 
@@ -548,9 +553,7 @@ def eval_cmd(
     critic: Annotated[
         str, typer.Option(help="v2: llm (a model reviews) or rules (vault facts only).")
     ] = "llm",
-    checks: Annotated[
-        bool, typer.Option(help="v1: fact-based checks after validation.")
-    ] = True,
+    checks: Annotated[bool, typer.Option(help="v1: fact-based checks after validation.")] = True,
     provider: Provider = None,
     yes: Yes = False,
 ) -> None:

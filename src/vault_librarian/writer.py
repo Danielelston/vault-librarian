@@ -319,8 +319,7 @@ def apply_change(
     else:
         _write_new(dst_path, new_header + new_body)
         src_path.unlink()
-    _ledger(vault, entry["dst"],
-            ledger_how or ("in-place" if dst_path == src_path else "applied"))
+    _ledger(vault, entry["dst"], ledger_how or ("in-place" if dst_path == src_path else "applied"))
     return entry
 
 

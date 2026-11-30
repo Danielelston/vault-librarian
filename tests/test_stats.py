@@ -51,11 +51,15 @@ def test_inbox_ages_and_arrivals(vault):
         t = (NOW - timedelta(days=days, hours=1)).timestamp()
         os.utime(p, (t, t))
     log = ActivityLog.for_vault(vault)
-    write(log, INBOX, [
-        {"event": "arrived", "path": "Inbox/a.md", "time": iso(NOW), "mtime": iso(NOW)},
-        {"event": "arrived", "path": "Inbox/b.md", "time": iso(NOW), "mtime": None},
-        {"event": "left", "path": "Inbox/a.md", "time": iso(NOW)},
-    ])
+    write(
+        log,
+        INBOX,
+        [
+            {"event": "arrived", "path": "Inbox/a.md", "time": iso(NOW), "mtime": iso(NOW)},
+            {"event": "arrived", "path": "Inbox/b.md", "time": iso(NOW), "mtime": None},
+            {"event": "left", "path": "Inbox/a.md", "time": iso(NOW)},
+        ],
+    )
     s = stats.inbox_stats(vault, log, NOW)
     assert s.waiting == 3
     assert dict(s.ages) == {"today": 1, "<1 wk": 1, "<1 mo": 0, "older": 1}
@@ -64,10 +68,23 @@ def test_inbox_ages_and_arrivals(vault):
 
 def test_history_from_the_undo_log(vault):
     log = UndoLog.for_vault(vault)
-    for i, (dst, days) in enumerate([("Projects/alpha/Design/x.md", 0), ("Areas/Homelab/y.md", 2),
-                                     ("Areas/Homelab/z.md", 10), ("Resources/w.md", 45)]):
-        log.append({"id": f"e{i}", "time": iso(NOW - timedelta(days=days)), "batch": "b",
-                    "src": f"Inbox/{i}.md", "dst": dst})
+    for i, (dst, days) in enumerate(
+        [
+            ("Projects/alpha/Design/x.md", 0),
+            ("Areas/Homelab/y.md", 2),
+            ("Areas/Homelab/z.md", 10),
+            ("Resources/w.md", 45),
+        ]
+    ):
+        log.append(
+            {
+                "id": f"e{i}",
+                "time": iso(NOW - timedelta(days=days)),
+                "batch": "b",
+                "src": f"Inbox/{i}.md",
+                "dst": dst,
+            }
+        )
     log.append({"undo": "e1", "time": iso(NOW)})
     h = stats.history_stats(vault, NOW)
     assert h.this_week == 2 and h.undone == 1 and h.last == NOW
@@ -80,15 +97,36 @@ def test_trust_calibration_and_proposal_time(vault):
     log = ActivityLog.for_vault(vault)
     week_ago = NOW - timedelta(days=7)
     rows = []
-    for i, (conf, decision, edited, when) in enumerate([
-        (0.95, "approve", False, NOW), (0.92, "approve", True, NOW),
-        (0.85, "reject", False, NOW), (0.5, "approve", False, week_ago),
-        (0.9, "skip", False, NOW),
-    ]):
-        rows.append({"event": "proposed", "batch": "b", "path": f"n{i}", "confidence": conf,
-                     "seconds": 5 + i, "model": "m", "time": iso(when)})
-        rows.append({"event": "decided", "batch": "b", "path": f"n{i}", "decision": decision,
-                     "edited": edited, "time": iso(when)})
+    for i, (conf, decision, edited, when) in enumerate(
+        [
+            (0.95, "approve", False, NOW),
+            (0.92, "approve", True, NOW),
+            (0.85, "reject", False, NOW),
+            (0.5, "approve", False, week_ago),
+            (0.9, "skip", False, NOW),
+        ]
+    ):
+        rows.append(
+            {
+                "event": "proposed",
+                "batch": "b",
+                "path": f"n{i}",
+                "confidence": conf,
+                "seconds": 5 + i,
+                "model": "m",
+                "time": iso(when),
+            }
+        )
+        rows.append(
+            {
+                "event": "decided",
+                "batch": "b",
+                "path": f"n{i}",
+                "decision": decision,
+                "edited": edited,
+                "time": iso(when),
+            }
+        )
     write(log, DECISIONS, rows)
     d = stats.decision_stats(log, NOW, weeks=2)
     assert [w[1:] for w in d.weeks] == [(1, 0, 0), (1, 1, 1)]  # skips say nothing
@@ -132,9 +170,14 @@ def test_eval_runs_skip_v2_and_duplicates(tmp_path):
     a.mkdir(), b.mkdir()
 
     def run(d, name, model, acc, arch="v1", provider=None):
-        (d / name).write_text(json.dumps({
-            "meta": {"model": model, "arch": arch, "provider": provider},
-            "summary": {"folder": {"n": 60, "accuracy": acc}}}))
+        (d / name).write_text(
+            json.dumps(
+                {
+                    "meta": {"model": model, "arch": arch, "provider": provider},
+                    "summary": {"folder": {"n": 60, "accuracy": acc}},
+                }
+            )
+        )
 
     run(a, "20261123-1-x.json", "qwen3:8b", 0.70)
     run(a, "20261124-1-x.json", "qwen3:8b", 0.80, arch="v2")
@@ -142,13 +185,18 @@ def test_eval_runs_skip_v2_and_duplicates(tmp_path):
     run(b, "20261125-1-x.json", "gpt", 0.92, provider="chatgpt")
     (b / "20261126-broken.json").write_text("{")
     runs = stats.eval_runs([a, b, tmp_path / "missing"])
-    assert [(r.date, r.folder, r.cloud) for r in runs] == [("20261123", 70, False),
-                                                          ("20261125", 92, True)]
+    assert [(r.date, r.folder, r.cloud) for r in runs] == [
+        ("20261123", 70, False),
+        ("20261125", 92, True),
+    ]
 
 
 def test_inbox_lists_waiting_notes_oldest_first_with_a_snippet(vault):
-    for path, days in (("Inbox/loose idea.md", 5), ("Inbox/already tagged.md", 1),
-                       ("Inbox/broken yaml.md", 2)):
+    for path, days in (
+        ("Inbox/loose idea.md", 5),
+        ("Inbox/already tagged.md", 1),
+        ("Inbox/broken yaml.md", 2),
+    ):
         t = (NOW - timedelta(days=days)).timestamp()
         os.utime(vault.resolve(path), (t, t))
     s = stats.inbox_stats(vault, ActivityLog.for_vault(vault), NOW)
@@ -161,39 +209,94 @@ def test_activity_newest_first_and_each_approve_once(vault):
     log = ActivityLog.for_vault(vault)
     t0 = NOW - timedelta(hours=3)
     write(log, INBOX, [{"event": "arrived", "path": "Inbox/a.md", "time": iso(t0)}])
-    write(log, DECISIONS, [
-        {"event": "proposed", "batch": "b", "path": "Inbox/a.md", "folder": "Areas/Homelab",
-         "confidence": 0.9, "seconds": 6, "time": iso(t0 + timedelta(minutes=1))},
-        {"event": "decided", "batch": "b", "path": "Inbox/a.md", "decision": "approve",
-         "edited": True, "outcome": "applied", "folder": "Areas/Homelab",
-         "time": iso(t0 + timedelta(minutes=2))},
-    ])
+    write(
+        log,
+        DECISIONS,
+        [
+            {
+                "event": "proposed",
+                "batch": "b",
+                "path": "Inbox/a.md",
+                "folder": "Areas/Homelab",
+                "confidence": 0.9,
+                "seconds": 6,
+                "time": iso(t0 + timedelta(minutes=1)),
+            },
+            {
+                "event": "decided",
+                "batch": "b",
+                "path": "Inbox/a.md",
+                "decision": "approve",
+                "edited": True,
+                "outcome": "applied",
+                "folder": "Areas/Homelab",
+                "time": iso(t0 + timedelta(minutes=2)),
+            },
+        ],
+    )
     undo = UndoLog.for_vault(vault)
-    undo.append({"id": "e1", "batch": "b", "src": "Inbox/a.md", "dst": "Areas/Homelab/a.md",
-                 "time": iso(t0 + timedelta(minutes=2))})  # same approve: not shown twice
-    undo.append({"id": "e0", "batch": "old", "src": "Inbox/z.md", "dst": "Resources/z.md",
-                 "time": iso(t0 - timedelta(days=1))})  # before the activity log existed
+    undo.append(
+        {
+            "id": "e1",
+            "batch": "b",
+            "src": "Inbox/a.md",
+            "dst": "Areas/Homelab/a.md",
+            "time": iso(t0 + timedelta(minutes=2)),
+        }
+    )  # same approve: not shown twice
+    undo.append(
+        {
+            "id": "e0",
+            "batch": "old",
+            "src": "Inbox/z.md",
+            "dst": "Resources/z.md",
+            "time": iso(t0 - timedelta(days=1)),
+        }
+    )  # before the activity log existed
     undo.append({"undo": "e1", "time": iso(t0 + timedelta(minutes=5))})
     events = stats.activity(vault, log)
     assert [(e.kind, e.name) for e in events] == [
-        ("undone", "a"), ("edited", "a"), ("proposed", "a"), ("arrived", "a"), ("applied", "z")]
+        ("undone", "a"),
+        ("edited", "a"),
+        ("proposed", "a"),
+        ("arrived", "a"),
+        ("applied", "z"),
+    ]
     assert events[0].detail == "Inbox" and events[2].detail == "Areas/Homelab  (0.90, 6s)"
 
 
 def test_corrections_pair_proposals_with_what_the_human_chose(vault):
     log = ActivityLog.for_vault(vault)
     rows = []
-    for i, (proposed, decision, edited, final) in enumerate([
-        ("Resources/Ideas", "approve", True, "Areas/Career"),
-        ("Resources/Ideas", "approve", True, "Areas/Career"),
-        ("Projects/hades", "approve", True, "Projects/hades"),  # other fields edited
-        ("Projects/hades", "reject", False, "Projects/hades"),
-        ("Areas/Homelab", "approve", False, "Areas/Homelab"),  # taken as proposed: not shown
-    ]):
-        rows.append({"event": "proposed", "batch": "b", "path": f"n{i}", "folder": proposed,
-                     "time": iso(NOW)})
-        rows.append({"event": "decided", "batch": "b", "path": f"n{i}", "decision": decision,
-                     "edited": edited, "folder": final, "time": iso(NOW)})
+    for i, (proposed, decision, edited, final) in enumerate(
+        [
+            ("Resources/Ideas", "approve", True, "Areas/Career"),
+            ("Resources/Ideas", "approve", True, "Areas/Career"),
+            ("Projects/hades", "approve", True, "Projects/hades"),  # other fields edited
+            ("Projects/hades", "reject", False, "Projects/hades"),
+            ("Areas/Homelab", "approve", False, "Areas/Homelab"),  # taken as proposed: not shown
+        ]
+    ):
+        rows.append(
+            {
+                "event": "proposed",
+                "batch": "b",
+                "path": f"n{i}",
+                "folder": proposed,
+                "time": iso(NOW),
+            }
+        )
+        rows.append(
+            {
+                "event": "decided",
+                "batch": "b",
+                "path": f"n{i}",
+                "decision": decision,
+                "edited": edited,
+                "folder": final,
+                "time": iso(NOW),
+            }
+        )
     write(log, DECISIONS, rows)
     assert stats.corrections(log) == [
         ("Resources/Ideas", "Areas/Career", 2),

@@ -30,16 +30,22 @@ def tables(vault) -> tuple[list, list]:
     """The index's notes and chunks, in order: what `librarian index` builds."""
     conn = sqlite3.connect(vault.root / STATE_DIR / INDEX_NAME)
     try:
-        return (conn.execute("SELECT * FROM notes ORDER BY path").fetchall(),
-                conn.execute("SELECT * FROM chunks ORDER BY path, n").fetchall())
+        return (
+            conn.execute("SELECT * FROM notes ORDER BY path").fetchall(),
+            conn.execute("SELECT * FROM chunks ORDER BY path, n").fetchall(),
+        )
     finally:
         conn.close()
 
 
 def app_with_index(vault, embedder=None):
     app = home_app(vault, fake())
-    app.ctx = Context(vault=app.ctx.vault, setup=app.ctx.setup, log=app.ctx.log,
-                      open_index=lambda: index_of(vault, embedder))
+    app.ctx = Context(
+        vault=app.ctx.vault,
+        setup=app.ctx.setup,
+        log=app.ctx.log,
+        open_index=lambda: index_of(vault, embedder),
+    )
     return app
 
 
@@ -102,7 +108,8 @@ def test_folder_tree_counts_notes_below_and_the_type_hint(vault):
     assert folders["Projects"].notes >= folders["Projects/alpha"].notes > 0
     assert not folders["Projects"].types and folders["Projects"].below  # hint is per folder
     assert sum(folders["Projects/alpha"].below.values()) >= sum(
-        folders["Projects/alpha"].types.values())
+        folders["Projects/alpha"].types.values()
+    )
 
 
 # ---- the page ---------------------------------------------------------------------
@@ -208,7 +215,12 @@ def test_the_inbox_bar_warns_when_the_index_is_behind(vault):
     async def go(pilot):
         await until(pilot, lambda: app.screen.__class__.__name__ == "HomeScreen")
         await pilot.press("1")
-        await until(pilot, lambda: isinstance(app.screen, InboxScreen)
-                    and "index behind" in str(app.screen.query_one("#bar").render()))
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, InboxScreen)
+                and "index behind" in str(app.screen.query_one("#bar").render())
+            ),
+        )
 
     drive(app, go)

@@ -52,9 +52,11 @@ def change_lines(changes: dict[str, dict[str, Any]], before: dict[str, dict[str,
     return out
 
 
-FIX_NOTE = ("\nOnly these frontmatter lines change; the note body and location stay as they are. "
-            "Each note is written with an undo-log entry first, all in one batch (History, `2`, "
-            "undoes it).")
+FIX_NOTE = (
+    "\nOnly these frontmatter lines change; the note body and location stay as they are. "
+    "Each note is written with an undo-log entry first, all in one batch (History, `2`, "
+    "undoes it)."
+)
 
 
 class EditScreen(ModalScreen[dict[str, Any] | None]):
@@ -78,8 +80,12 @@ class EditScreen(ModalScreen[dict[str, Any] | None]):
         with Vertical(id="form"):
             yield Label(Text(self.note.path, style="bold"))
             yield Label("type")
-            yield Select([(t, t) for t in self.types], id="type", allow_blank=True,
-                         value=kind if kind in self.types else Select.NULL)
+            yield Select(
+                [(t, t) for t in self.types],
+                id="type",
+                allow_blank=True,
+                value=kind if kind in self.types else Select.NULL,
+            )
             yield Label("tags (comma-separated; kebab-case)")
             yield Input(", ".join(as_tags(self.note.meta.get("tags"))), id="tags")
             with Horizontal(id="buttons"):
@@ -159,24 +165,35 @@ class AuditPage(Screen):
 
     def show(self, found: Report) -> None:
         self.report = found
-        self.query_one("#bar", Static).update(page_bar(
-            "audit", f"{found.backlog} note(s) not yet audited · {found.audited} audited · "
-            f"{found.count} finding(s)"))
+        self.query_one("#bar", Static).update(
+            page_bar(
+                "audit",
+                f"{found.backlog} note(s) not yet audited · {found.audited} audited · "
+                f"{found.count} finding(s)",
+            )
+        )
         options = self.query_one("#findings", OptionList)
         keep = options.highlighted_option.id if options.highlighted_option else None
         self.rows = {}
         rows: list[Option] = []
         if found.tags:
-            rows.append(Option(Text("Tags spelled more than one way", style="bold"), id="h:tags",
-                                disabled=True))
+            rows.append(
+                Option(
+                    Text("Tags spelled more than one way", style="bold"), id="h:tags", disabled=True
+                )
+            )
             for i, f in enumerate(found.tags):
                 self.rows[f"t:{i}"] = (None, f)
                 rows.append(Option(self._row(f"t:{i}", f), id=f"t:{i}"))
         for n in found.notes:
             self.rows[f"n:{n.path}"] = (n, None)
             folder, _, name = n.path.rpartition("/")
-            rows.append(Option(Text.assemble((name.removesuffix(".md"), "bold"),
-                                             (f"  {folder}", "dim")), id=f"n:{n.path}"))
+            rows.append(
+                Option(
+                    Text.assemble((name.removesuffix(".md"), "bold"), (f"  {folder}", "dim")),
+                    id=f"n:{n.path}",
+                )
+            )
             for i, f in enumerate(n.findings):
                 rid = f"f:{i}:{n.path}"
                 self.rows[rid] = (n, f)
@@ -185,10 +202,15 @@ class AuditPage(Screen):
         options.clear_options()
         options.add_options(rows)
         if not rows:
-            self.query_one("#info", Static).update(Text.assemble(
-                ("Nothing to fix. ", "bold green"),
-                f"{found.backlog} note(s) from before the librarian are left to review and pass "
-                "the checks." if found.backlog else "Every note has been filed or audited."))
+            self.query_one("#info", Static).update(
+                Text.assemble(
+                    ("Nothing to fix. ", "bold green"),
+                    f"{found.backlog} note(s) from before the librarian are left to review "
+                    "and pass the checks."
+                    if found.backlog
+                    else "Every note has been filed or audited.",
+                )
+            )
             return
         ids = [r.id for r in rows]
         first = next(i for i, r in enumerate(rows) if not r.disabled)
@@ -236,8 +258,9 @@ class AuditPage(Screen):
             if fixes:
                 out.append("\nenter fixes what the facts decide:\n", "dim")
                 out.append_text(change_lines(fixes, self._before(fixes)))
-            out.append("\ne sets type and tags by hand · k keeps it as it is (marks it audited)",
-                       "dim")
+            out.append(
+                "\ne sets type and tags by hand · k keeps it as it is (marks it audited)", "dim"
+            )
             return out
         assert finding is not None
         out = Text.assemble((finding.message, "bold"), "\n\n")
@@ -321,15 +344,22 @@ class AuditPage(Screen):
                 self.notify(f"kept {note.path.rsplit('/', 1)[-1]} as it is")
                 self.load()
 
-        self.app.push_screen(ConfirmScreen(
-            "Keep this note as it is?",
-            Text(f"{note.path}\n\nMarks it audited, so it is no longer flagged. Nothing in the "
-                 "note changes (this is recorded in .librarian/ only).")), done)
+        self.app.push_screen(
+            ConfirmScreen(
+                "Keep this note as it is?",
+                Text(
+                    f"{note.path}\n\nMarks it audited, so it is no longer flagged. Nothing in the "
+                    "note changes (this is recorded in .librarian/ only)."
+                ),
+            ),
+            done,
+        )
 
     def _confirm(self, fixes: dict[str, dict[str, Any]], title: str) -> None:
         if self.busy():
-            self.notify("The Inbox page is applying a change; fix when it has finished.",
-                        severity="warning")
+            self.notify(
+                "The Inbox page is applying a change; fix when it has finished.", severity="warning"
+            )
             return
         body = change_lines(fixes, self._before(fixes))
         body.append(FIX_NOTE, "dim")
@@ -342,8 +372,9 @@ class AuditPage(Screen):
 
     def fix(self, fixes: dict[str, dict[str, Any]]) -> None:
         if self.report is None or self.busy():
-            self.notify("The Inbox page is applying a change; nothing was written.",
-                        severity="warning")
+            self.notify(
+                "The Inbox page is applying a change; nothing was written.", severity="warning"
+            )
             return
         results = audit.apply(self.vault, fixes, self.report)
         failed = [(rel, err) for rel, err in results if err]

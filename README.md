@@ -549,7 +549,7 @@ selected, and the terminal UI refuses to run with it.
 ## Development
 
 ```bash
-uv run pytest && uv run ruff check
+uv run pytest && uv run ruff check && uv run ruff format --check
 ```
 
 Tests never touch a real vault or network. They run on `tests/fixtures/vault/` (a small PARA vault with a

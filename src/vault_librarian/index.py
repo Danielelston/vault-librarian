@@ -202,10 +202,14 @@ class Index:
                 self.conn.execute("DELETE FROM chunks WHERE path=?", (rel,))
         counts["removed"] = len(gone)
         with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('folders', ?)",
-                              (json.dumps(vault_folders(self.vault)),))
-            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('updated', ?)",
-                              (time.strftime("%Y-%m-%dT%H:%M:%S"),))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('folders', ?)",
+                (json.dumps(vault_folders(self.vault)),),
+            )
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('updated', ?)",
+                (time.strftime("%Y-%m-%dT%H:%M:%S"),),
+            )
         self._matrix = None
         return counts
 

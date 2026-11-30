@@ -21,7 +21,7 @@ User-facing docs: `README.md`.
   `uv.lock`).
 
 ## Commands
-`uv sync` · `uv run pytest` · `uv run ruff check` · `uv run librarian --help`
+`uv sync` · `uv run pytest` · `uv run ruff check` · `uv run ruff format` · `uv run librarian --help`
 
 ## Python
 3.13 via uv. Check langgraph/langchain wheels before moving to a newer Python.

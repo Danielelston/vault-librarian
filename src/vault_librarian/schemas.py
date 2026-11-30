@@ -240,8 +240,9 @@ def folder_check(dest: str, vault: Vault) -> FolderCheck:
         out.errors.append(f"{dest!r} is a file or file name, not a folder")
         return out
     if dest in CONTAINER_FOLDERS:
-        out.warnings.append(f"{dest}/ holds only {dest.lower()} folders; a note directly in it "
-                            "breaks that")
+        out.warnings.append(
+            f"{dest}/ holds only {dest.lower()} folders; a note directly in it breaks that"
+        )
     if target.is_dir():
         return out
     # Folders to create, outermost first, and how they depart from the structure there is.
@@ -260,13 +261,18 @@ def folder_check(dest: str, vault: Vault) -> FolderCheck:
         parent = vault.root / "/".join(parts[:existing])
         fits = parts[0] in CONTAINER_FOLDERS and _used_elsewhere(vault, parts)
         if not fits:
-            here = sorted(p.name for p in parent.iterdir()
-                          if p.is_dir() and not vault.is_excluded(p))
+            here = sorted(
+                p.name for p in parent.iterdir() if p.is_dir() and not vault.is_excluded(p)
+            )
             where = parts[0].lower()[:-1] if parts[0] in CONTAINER_FOLDERS else ""
             out.warnings.append(
-                (f"no other {where} has a {parts[-1]!r} folder here"
-                 if where else f"new folder in {parent.name}/")
-                + (f" (existing: {', '.join(here)})" if here else ""))
+                (
+                    f"no other {where} has a {parts[-1]!r} folder here"
+                    if where
+                    else f"new folder in {parent.name}/"
+                )
+                + (f" (existing: {', '.join(here)})" if here else "")
+            )
     return out
 
 

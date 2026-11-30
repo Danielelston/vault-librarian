@@ -282,9 +282,12 @@ def build_graph(
             # back once: an existing folder is usually right. If it insists, the human decides.
             dest = folder_check(draft.dest_folder, vault)
             if dest.warnings:  # a new folder, or a note straight into Projects/ or Areas/
-                errors = [f"folder {draft.dest_folder.strip('/')!r} does not exist, and "
-                          + "; ".join(dest.warnings) + ". Use an existing folder unless none fits; "
-                          "if none does, propose it again and it is offered as a new folder"]
+                errors = [
+                    f"folder {draft.dest_folder.strip('/')!r} does not exist, and "
+                    + "; ".join(dest.warnings)
+                    + ". Use an existing folder unless none fits; "
+                    "if none does, propose it again and it is offered as a new folder"
+                ]
                 warned = True
         if not errors and draft.confidence < LOW_CONFIDENCE:
             reasons.append(f"low confidence ({draft.confidence:.2f})")

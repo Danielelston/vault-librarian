@@ -99,8 +99,16 @@ def records(vault: Vault) -> list[dict[str, Any]]:
 
 def park(vault: Vault, rel: str, now: datetime, days: int = SNOOZE_DAYS) -> None:
     until = (now + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
-    _append(vault, {"event": "parked", "path": rel, "time": _now(),
-                    "body_sha": body_sha(vault.root / rel), "until": until})
+    _append(
+        vault,
+        {
+            "event": "parked",
+            "path": rel,
+            "time": _now(),
+            "body_sha": body_sha(vault.root / rel),
+            "until": until,
+        },
+    )
 
 
 def unpark(vault: Vault, rel: str) -> None:

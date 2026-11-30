@@ -60,8 +60,9 @@ def text(app, selector):
 
 
 async def loaded(pilot, app):
-    await until(pilot, lambda: isinstance(app.screen, HomeScreen)
-                and "waiting" in text(app, "#inbox-line"))
+    await until(
+        pilot, lambda: isinstance(app.screen, HomeScreen) and "waiting" in text(app, "#inbox-line")
+    )
 
 
 def test_home_opens_without_asking_the_model(vault):
@@ -230,12 +231,14 @@ def test_health_line_shows_model_conventions_private_and_gpu():
         Check("ollama embed model", True, "nomic-embed-text"),
     ]
     line = health_line(good).plain
-    assert line == ("health  ✓ ollama qwen3:8b   ✓ conventions   ✓ private: 2   "
-                    "✓ GPU 10.4 GB free")
-    bad = [*good[:2], Check("conventions: Resources/Vault/note structure.md", False, "missing",
-                            required=False), *good[3:6],
-           Check("ollama reachable", False, "ConnectError"),
-           Check("ollama embed model", False, "nomic-embed-text (not pulled)")]
+    assert line == ("health  ✓ ollama qwen3:8b   ✓ conventions   ✓ private: 2   ✓ GPU 10.4 GB free")
+    bad = [
+        *good[:2],
+        Check("conventions: Resources/Vault/note structure.md", False, "missing", required=False),
+        *good[3:6],
+        Check("ollama reachable", False, "ConnectError"),
+        Check("ollama embed model", False, "nomic-embed-text (not pulled)"),
+    ]
     line = health_line(bad).plain
     assert "✗ ollama not reachable" in line and "⚠ conventions (note structure missing)" in line
     assert "✗ ollama embed model: nomic-embed-text (not pulled)" in line
@@ -281,8 +284,9 @@ def test_height_never_hides_a_panel(vault, size):
 def test_model_panel_and_corrections_on_a_large_tall_screen(vault):
     from vault_librarian.models import Installed, Loaded, ModelStatus
 
-    status = ModelStatus([Loaded("qwen3:8b", 7.4, None)],
-                         [Installed("qwen3:8b", 5.2, "8B", "fits", 78, True)])
+    status = ModelStatus(
+        [Loaded("qwen3:8b", 7.4, None)], [Installed("qwen3:8b", 5.2, "8B", "fits", 78, True)]
+    )
     app = home_app(vault, fake())
     app.ctx.models = lambda: status
 
@@ -393,7 +397,6 @@ def test_charts_refit_their_height_after_a_resize(vault):
         assert trust.size.height == lines  # no blank rows left from the narrow first measure
 
     drive(app, resize, size=(112, 50))
-
 
 
 def test_place_activity_picks_the_roomiest_column_without_flicker():
