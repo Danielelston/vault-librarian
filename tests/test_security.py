@@ -662,3 +662,32 @@ def test_concurrent_first_open_of_a_state_file(tmp_path):
         for t in threads:
             t.join()
     assert not errors, f"{len(errors)} failures, e.g. {errors[:3]}"
+
+
+def test_create_open_retries_a_transient_not_found(tmp_path, monkeypatch):
+    """The macOS race, injected: the first create-open fails, the retry succeeds."""
+    real_open, calls = os.open, []
+
+    def flaky(name, flags, *args, **kwargs):
+        if name == "ledger.sqlite" and flags & os.O_CREAT and not calls:
+            calls.append(name)
+            raise FileNotFoundError(2, "No such file or directory")
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", flaky)
+    path = tmp_path / ".librarian" / "ledger.sqlite"
+    writer.prepare_state_file(path)
+    assert calls and path.is_file()
+
+
+def test_create_open_gives_up_when_the_directory_is_gone(tmp_path, monkeypatch):
+    state = tmp_path / ".librarian"
+    state.mkdir()
+
+    def always_missing(name, flags, *args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    with writer._parent(state / "x") as fd:
+        monkeypatch.setattr(os, "open", always_missing)
+        with pytest.raises(FileNotFoundError):
+            writer._open_shared("x", os.O_CREAT | os.O_RDWR, dir_fd=fd)

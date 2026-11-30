@@ -208,7 +208,7 @@ class UndoLog:
         self.records()
         with _parent(self.path) as fd:
             flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
-            file_fd = os.open(self.path.name, flags, 0o600, dir_fd=fd)
+            file_fd = _open_shared(self.path.name, flags, dir_fd=fd)
             if os.fstat(file_fd).st_nlink != 1:
                 os.close(file_fd)
                 raise ApplyError("undo log has multiple hard links; use a private state file")
@@ -342,13 +342,34 @@ def _mkdir(path: Path, *, parents: bool = False) -> None:
         os.fsync(fd)
 
 
+def _open_shared(name: str, flags: int, *, dir_fd: int) -> int:
+    """`os.open` with O_CREAT of a file other threads or processes may be creating at once.
+
+    macOS can fail one of several simultaneous create-opens of the same new file with ENOENT, though
+    the directory is intact and the file exists a moment later (seen when home and the Inbox page
+    open the ledger together on first run). Retry while the pinned directory still exists; the
+    retry uses the same directory descriptor and flags, so it cannot follow a link or escape.
+    """
+    for attempt in range(_CREATE_RETRIES):
+        try:
+            return os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if attempt == _CREATE_RETRIES - 1 or os.fstat(dir_fd).st_nlink == 0:
+                raise  # out of retries, or the directory itself was removed
+            time.sleep(0.001 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+_CREATE_RETRIES = 5
+
+
 def prepare_state_file(path: Path) -> None:
     """Create or tighten a private state file without following filesystem links."""
     _mkdir(path.parent, parents=True)
     with _parent(path) as fd:
         if path.parent.name == STATE_DIR:
             os.fchmod(fd, 0o700)
-        file_fd = os.open(path.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        file_fd = _open_shared(path.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, dir_fd=fd)
         try:
             if os.fstat(file_fd).st_nlink != 1:
                 raise ApplyError("state file has multiple hard links")
@@ -496,7 +517,7 @@ def _serialized(fn):
         _mkdir(state, parents=True)
         with _parent(state / "writer.lock") as fd:
             os.fchmod(fd, 0o700)
-            lock = os.open("writer.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            lock = _open_shared("writer.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, dir_fd=fd)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 return fn(vault, *args, **kwargs)
