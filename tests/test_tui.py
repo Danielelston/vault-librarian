@@ -61,7 +61,8 @@ async def until(pilot, cond, timeout=5.0):
         if cond():
             return
         await pilot.pause(0.02)
-    raise AssertionError("timed out waiting for the TUI")
+    where = f"{cond.__code__.co_filename.rsplit('/', 1)[-1]}:{cond.__code__.co_firstlineno}"
+    raise AssertionError(f"timed out waiting for the TUI: the condition at {where}")
 
 
 def drive(app, script):
