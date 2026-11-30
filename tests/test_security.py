@@ -622,3 +622,18 @@ def test_eval_results_refuse_symlinks_and_stay_private(vault, tmp_path):
     eval_dir.unlink()
     path = save(eval_dir, meta, {}, [])
     assert S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_case_insensitive_filesystem_cannot_read_private_notes(vault):
+    """Runs where the filesystem ignores case (macOS by default); skipped elsewhere."""
+    p = vault.root / "Private/Secret.md"
+    p.parent.mkdir()
+    p.write_text("# Synthetic secret\n")
+    if not (vault.root / "private/secret.md").exists():
+        pytest.skip("filesystem is case-sensitive")
+    v = Vault(vault.root, ("Private",))
+    for asked in ("private/secret.md", "PRIVATE/Secret.md"):
+        with pytest.raises(VaultPathError):
+            v.read_note(asked)
+    with pytest.raises(SendRefused):
+        check_targets(v, ["private/Secret.md"])

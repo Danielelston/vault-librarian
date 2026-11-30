@@ -51,6 +51,29 @@ jobs:
           path: snapshot_report.html
           if-no-files-found: ignore
 
+  # macOS is a supported platform, and the writer leans on platform behaviour: directory descriptors,
+  # O_NOFOLLOW, hard links, flock, extended attributes, and a case-insensitive filesystem by default.
+  # Lint and types are platform-independent and run above.
+  macos:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - name: Keep the snapshot report when a UI snapshot test fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: snapshot-report-macos
+          path: snapshot_report.html
+          if-no-files-found: ignore
+
   # An installed copy (pip, pipx, uv tool) ignores uv.lock and resolves anything in pyproject.toml's
   # ranges. Test the built wheel at both ends: the oldest versions allowed and the newest.
   deps:
