@@ -557,8 +557,15 @@ Tests never touch a real vault or network. They run on `tests/fixtures/vault/` (
 test fixture hides your `LIBRARIAN_*` settings, and a socket guard fails any test that opens a connection.
 Language models and embeddings are scripted fakes.
 
+UI snapshot tests (`tests/test_snapshots.py`) compare what each page draws with an approved copy, on the
+example vault with two weeks of scripted history. When a change to a page is intended, approve the new
+drawing with `uv run pytest tests/test_snapshots.py --snapshot-update` and commit the updated snapshots.
+Other tests check that the README and `.env.example` list every command and setting the code has.
+
 GitHub Actions runs the same tests and `ruff`, plus a [TruffleHog](https://github.com/trufflesecurity/trufflehog)
-secret scan, on every pull request and push to `main`.
+secret scan and a [zizmor](https://docs.zizmor.sh) security lint of the workflows, on every pull request and
+push to `main`. It also tests the built package at the oldest and newest dependency versions allowed.
+Dependabot opens weekly pull requests for the pinned actions and `uv.lock`.
 
 `examples/vault/` is an invented PARA vault (three projects, five areas, recipes, reading notes, an archive,
 a `Private/` folder and a conventions doc) for trying the librarian without your own notes. The screenshots

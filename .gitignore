@@ -9,3 +9,6 @@ __pycache__/
 .librarian/
 dist/
 CLAUDE.local.md
+
+# pytest-textual-snapshot writes this when a snapshot fails
+snapshot_report.html

@@ -51,7 +51,11 @@ Changelog = "https://github.com/Danielelston/vault-librarian/blob/main/CHANGELOG
 chatgpt = ["langchain-openai>=1.8.5,<1.9"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = [
+    "pytest>=8",
+    "pytest-textual-snapshot>=1.0.0",
+    "ruff>=0.6",
+]
 
 [project.scripts]
 librarian = "vault_librarian.cli:app"

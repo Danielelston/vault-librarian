@@ -1,0 +1,30 @@
+# Weekly update pull requests, grouped so there is one per ecosystem. CI tests each one, including
+# the dependency-range jobs, before it can merge.
+version: 2
+updates:
+  # The actions in .github/workflows, pinned to commit SHAs: Dependabot moves the SHA and the
+  # version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  # uv.lock only. The ranges in pyproject.toml are tested floors and ceilings and change by hand
+  # (see RELEASING.md), so Dependabot must not raise them.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    versioning-strategy: lockfile-only
+    groups:
+      python:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
