@@ -146,24 +146,36 @@ def test_folder_profiles_count_types_and_skip_hidden():
 
 
 def test_a_new_folder_is_no_longer_an_error(vault, facts):
-    cases = {"Ideas": {}, "Projects/ghost": {"project": "ghost"},
-             "Projects/alpha/Follow-ups": {"project": "alpha"}, "Nope/Deeper/Still": {},
-             "Areas/Homelab/Ops": {"area": "homelab"}, "Resources/Brand New": {}, "Projects": {}}
+    cases = {
+        "Ideas": {},
+        "Projects/ghost": {"project": "ghost"},
+        "Projects/alpha/Follow-ups": {"project": "alpha"},
+        "Nope/Deeper/Still": {},
+        "Areas/Homelab/Ops": {"area": "homelab"},
+        "Resources/Brand New": {},
+        "Projects": {},
+    }
     for folder, owner in cases.items():
         d = draft(dest_folder=folder, **{"project": None, "area": None, **owner})
         assert validate_draft(d, facts, vault) == [], folder
 
 
-@pytest.mark.parametrize("folder, warning", [
-    ("Ideas", "new top-level folder 'Ideas'"),
-    ("Nope/Deeper/Still", "creates 3 new folders"),
-    ("Projects/ghost", "new project 'ghost'"),
-    ("Areas/Gardening", "new area 'Gardening'"),
-    ("Projects/alpha/Follow-ups", "no other project has a 'Follow-ups' folder here"),
-    ("Areas/Homelab/Ops", "no other area has a 'Ops' folder here"),  # a project's Ops says nothing
-    ("Resources/Brand New", "new folder in Resources/"),
-    ("Projects", "holds only projects folders"),
-])
+@pytest.mark.parametrize(
+    "folder, warning",
+    [
+        ("Ideas", "new top-level folder 'Ideas'"),
+        ("Nope/Deeper/Still", "creates 3 new folders"),
+        ("Projects/ghost", "new project 'ghost'"),
+        ("Areas/Gardening", "new area 'Gardening'"),
+        ("Projects/alpha/Follow-ups", "no other project has a 'Follow-ups' folder here"),
+        (
+            "Areas/Homelab/Ops",
+            "no other area has a 'Ops' folder here",
+        ),  # a project's Ops says nothing
+        ("Resources/Brand New", "new folder in Resources/"),
+        ("Projects", "holds only projects folders"),
+    ],
+)
 def test_structure_breaks_are_warnings(vault, folder, warning):
     found = folder_check(folder, vault)
     assert not found.errors and any(warning in w for w in found.warnings), found
@@ -176,15 +188,25 @@ def test_a_new_folder_that_copies_the_structure_has_no_warning(vault):
 
 def test_new_lists_every_folder_to_create_outermost_first(vault):
     assert folder_check("Nope/Deeper/Still", vault).new == [
-        "Nope", "Nope/Deeper", "Nope/Deeper/Still"]
+        "Nope",
+        "Nope/Deeper",
+        "Nope/Deeper/Still",
+    ]
     assert folder_check("Projects/alpha", vault).new == []
 
 
-@pytest.mark.parametrize("folder, error", [
-    ("Inbox", "not the Inbox"), ("Inbox/sub", "not the Inbox"), ("Private", "excluded"),
-    ("Private/new", "excluded"), ("../elsewhere", "escapes"), ("Projects/.hidden", "hidden"),
-    ("Projects/alpha/Notes.md", "not a folder"),
-])
+@pytest.mark.parametrize(
+    "folder, error",
+    [
+        ("Inbox", "not the Inbox"),
+        ("Inbox/sub", "not the Inbox"),
+        ("Private", "excluded"),
+        ("Private/new", "excluded"),
+        ("../elsewhere", "escapes"),
+        ("Projects/.hidden", "hidden"),
+        ("Projects/alpha/Notes.md", "not a folder"),
+    ],
+)
 def test_hard_limits_stay_errors(vault, folder, error):
     found = folder_check(folder, vault)
     assert any(error in e for e in found.errors), found

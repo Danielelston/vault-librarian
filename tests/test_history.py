@@ -9,8 +9,11 @@ from vault_librarian.history import HistoryPage, batches, frontmatter_diff
 from vault_librarian.tui import ConfirmScreen
 from vault_librarian.writer import UndoLog, undo, undo_entries
 
-TAGGED, LOOSE, PROXMOX = "Inbox/already tagged.md", "Inbox/loose idea.md", \
-    "Areas/Homelab/Proxmox backup.md"
+TAGGED, LOOSE, PROXMOX = (
+    "Inbox/already tagged.md",
+    "Inbox/loose idea.md",
+    "Areas/Homelab/Proxmox backup.md",
+)
 
 
 @pytest.fixture
@@ -20,9 +23,11 @@ def vault(tmp_path):
 
 def three_changes(vault):
     """Two changes in batch b1, then one in b2; returns their undo entries, oldest first."""
-    return [apply(vault, TAGGED, "Projects/alpha/Design", {"type": "design"}),
-            apply(vault, LOOSE, "Projects/alpha/Ops", {"type": "ops", "project": "alpha"}),
-            apply(vault, PROXMOX, "Areas/Homelab", {"status": "done"}, batch="b2")]
+    return [
+        apply(vault, TAGGED, "Projects/alpha/Design", {"type": "design"}),
+        apply(vault, LOOSE, "Projects/alpha/Ops", {"type": "ops", "project": "alpha"}),
+        apply(vault, PROXMOX, "Areas/Homelab", {"status": "done"}, batch="b2"),
+    ]
 
 
 # ---- reading the log ---------------------------------------------------------------
@@ -87,8 +92,9 @@ async def page_of(pilot, app) -> HistoryPage:
 
 def pick(page: HistoryPage, option_id: str) -> None:
     options = page.query_one("#changes")
-    options.highlighted = next(i for i in range(options.option_count)
-                               if options.get_option_at_index(i).id == option_id)
+    options.highlighted = next(
+        i for i in range(options.option_count) if options.get_option_at_index(i).id == option_id
+    )
 
 
 def test_cancelled_confirm_leaves_the_vault_byte_identical(vault):
@@ -164,9 +170,9 @@ def test_an_empty_log_says_so(vault):
     async def go(pilot):
         await pilot.press("2")
         await until(pilot, lambda: isinstance(app.screen, HistoryPage))
-        await until(pilot, lambda: "No changes applied yet" in str(
-            app.screen.query_one("#info").render()))
+        await until(
+            pilot, lambda: "No changes applied yet" in str(app.screen.query_one("#info").render())
+        )
         await pilot.press("u")
 
     drive(app, go)
-

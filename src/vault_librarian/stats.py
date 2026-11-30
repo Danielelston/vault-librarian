@@ -24,8 +24,13 @@ from vault_librarian.writer import STATE_DIR, UndoLog, sha256
 
 DAYS = 30  # the window of the per-day charts
 AGE_BUCKETS = (("today", 1), ("<1 wk", 7), ("<1 mo", 30), ("older", None))
-CONFIDENCE_BANDS = ((0.9, "0.9–1.0"), (0.8, "0.8–0.9"), (0.7, "0.7–0.8"), (0.6, "0.6–0.7"),
-                    (0.0, "< 0.6"))
+CONFIDENCE_BANDS = (
+    (0.9, "0.9–1.0"),
+    (0.8, "0.8–0.9"),
+    (0.7, "0.7–0.8"),
+    (0.6, "0.6–0.7"),
+    (0.0, "< 0.6"),
+)
 
 
 def _time(value: str | None) -> datetime | None:
@@ -458,7 +463,8 @@ def activity(vault: Vault, log: ActivityLog, limit: int = 200) -> list[Event]:
             continue  # the parking log has the parked event, with its snooze
         else:
             kind = {"reject": "rejected", "skip": "skipped", "keep": "kept"}.get(
-                decision, str(decision))
+                decision, str(decision)
+            )
         events.append(Event(t, kind, name, "" if kind == "skipped" else r.get("folder") or ""))
     records = UndoLog.for_vault(vault).records()
     by_id = {r["id"]: r for r in records if "id" in r}
@@ -475,7 +481,8 @@ def activity(vault: Vault, log: ActivityLog, limit: int = 200) -> list[Event]:
     for r in parking(vault):
         if (t := _time(r.get("time"))) and r.get("event") in ("parked", "unparked"):
             until = r.get("until", "")[:10] if r.get("event") == "parked" else ""
-            events.append(Event(t, r["event"], _name(r.get("path", "")),
-                                f"until {until}" if until else ""))
+            events.append(
+                Event(t, r["event"], _name(r.get("path", "")), f"until {until}" if until else "")
+            )
     events.sort(key=lambda e: e.time, reverse=True)
     return events[:limit]

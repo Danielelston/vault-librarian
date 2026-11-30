@@ -84,7 +84,7 @@ def columns(
     hi, col = 100, 9
     if fit is not None:
         room = max(6, fit - 7)
-        rows = rows[-max(1, room // 6):]
+        rows = rows[-max(1, room // 6) :]
         col = max(6, min(10, room // len(rows)))
     out = Text()
     for level in range(height, 0, -1):

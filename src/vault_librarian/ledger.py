@@ -82,8 +82,14 @@ class Ledger:
         with self._db() as db:
             db.execute(
                 "INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?, ?, ?)",
-                (rel, st.st_size, st.st_mtime_ns, body_sha(p), how,
-                 time.strftime("%Y-%m-%dT%H:%M:%S")),
+                (
+                    rel,
+                    st.st_size,
+                    st.st_mtime_ns,
+                    body_sha(p),
+                    how,
+                    time.strftime("%Y-%m-%dT%H:%M:%S"),
+                ),
             )
 
     def forget(self, rel: str) -> None:
@@ -103,8 +109,10 @@ class Ledger:
     def paths(self, how: str) -> list[str]:
         """Notes in one state, by path."""
         with self._db() as db:
-            return [r[0] for r in db.execute(
-                "SELECT path FROM notes WHERE how = ? ORDER BY path", (how,))]
+            return [
+                r[0]
+                for r in db.execute("SELECT path FROM notes WHERE how = ? ORDER BY path", (how,))
+            ]
 
     # ---- scanning ------------------------------------------------------
 
@@ -167,8 +175,14 @@ class Ledger:
             st = p.stat()
             db.execute(
                 "INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?, ?, ?)",
-                (rel, st.st_size, st.st_mtime_ns, body_sha(p),
-                 "applied" if rel in ours else "baseline", now),
+                (
+                    rel,
+                    st.st_size,
+                    st.st_mtime_ns,
+                    body_sha(p),
+                    "applied" if rel in ours else "baseline",
+                    now,
+                ),
             )
             count += 1
         db.execute("INSERT INTO meta VALUES ('started', ?)", (now,))

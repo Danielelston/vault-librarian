@@ -85,8 +85,9 @@ def _closest(value: str, allowed: frozenset[str]) -> str | None:
     return match[0] if match else None
 
 
-def check_note(rel: str, meta: dict[str, Any], facts: VaultFacts,
-               preferred: dict[str, str] | None = None) -> list[Finding]:
+def check_note(
+    rel: str, meta: dict[str, Any], facts: VaultFacts, preferred: dict[str, str] | None = None
+) -> list[Finding]:
     """What a note's frontmatter breaks of the conventions, and the fix when the facts decide it.
     `preferred` maps a tag's spelling key to the vault's chosen spelling (see `tag_key`)."""
     preferred = preferred or {}
@@ -96,16 +97,26 @@ def check_note(rel: str, meta: dict[str, Any], facts: VaultFacts,
         out.append(Finding("no-type", "no `type`: choose one (e to edit)"))
     elif str(kind) not in facts.types:
         fix = _closest(str(kind), facts.types)
-        out.append(Finding("type", f"type {kind!r} is not in the conventions"
-                           + (f"; did you mean {fix!r}?" if fix else ": choose one (e to edit)"),
-                           {rel: {"type": fix}} if fix else {}))
+        out.append(
+            Finding(
+                "type",
+                f"type {kind!r} is not in the conventions"
+                + (f"; did you mean {fix!r}?" if fix else ": choose one (e to edit)"),
+                {rel: {"type": fix}} if fix else {},
+            )
+        )
     tags = as_tags(meta.get("tags"))
     bad = [t for t in tags if not KEBAB.match(t)]
     if bad:
         good = {t: preferred.get(tag_key(t), kebab(t)) for t in bad}
         fixed = list(dict.fromkeys(good[t] if t in bad else t for t in tags if kebab(t)))
-        out.append(Finding("tag", "tags not in kebab-case: " + ", ".join(
-            f"{t} → {good[t]}" for t in bad), {rel: {"tags": fixed}}))
+        out.append(
+            Finding(
+                "tag",
+                "tags not in kebab-case: " + ", ".join(f"{t} → {good[t]}" for t in bad),
+                {rel: {"tags": fixed}},
+            )
+        )
     out.extend(_owner(rel, meta, facts))
     return out
 
@@ -124,16 +135,20 @@ def _owner(rel: str, meta: dict[str, Any], facts: VaultFacts) -> list[Finding]:
         said = []
         if have != expected:
             changes[key] = expected
-            said.append(f"{key} {have!r} should be {expected!r} (the folder)" if have
-                        else f"no {key}; the folder says {expected!r}")
+            said.append(
+                f"{key} {have!r} should be {expected!r} (the folder)"
+                if have
+                else f"no {key}; the folder says {expected!r}"
+            )
         if extra:
             changes[other] = None
             said.append(f"a {parts[0][:-1].lower()} note must not set {other}")
         return [Finding(key, "; ".join(said), {rel: changes})]
     out = []
     if project and str(project) not in facts.projects:
-        out.append(Finding("project", f"unknown project {project!r}: remove it?",
-                           {rel: {"project": None}}))
+        out.append(
+            Finding("project", f"unknown project {project!r}: remove it?", {rel: {"project": None}})
+        )
     if area and str(area) not in facts.areas:
         out.append(Finding("area", f"unknown area {area!r}: remove it?", {rel: {"area": None}}))
     return out
@@ -151,9 +166,12 @@ def preferred_tags(tags_by_note: dict[str, list[str]]) -> dict[str, str]:
     groups: dict[str, set[str]] = defaultdict(set)
     for tag in uses:
         groups[tag_key(tag)].add(tag)
-    return {key: max(group, key=lambda t: (bool(KEBAB.match(t)), uses[t], len(t), t))
-            if any(KEBAB.match(t) for t in group) else kebab(sorted(group)[0])
-            for key, group in groups.items()}
+    return {
+        key: max(group, key=lambda t: (bool(KEBAB.match(t)), uses[t], len(t), t))
+        if any(KEBAB.match(t) for t in group)
+        else kebab(sorted(group)[0])
+        for key, group in groups.items()
+    }
 
 
 def duplicate_tags(tags_by_note: dict[str, list[str]]) -> list[Finding]:
@@ -170,11 +188,17 @@ def duplicate_tags(tags_by_note: dict[str, list[str]]) -> list[Finding]:
         changes = {}
         for rel, tags in sorted(tags_by_note.items()):
             if any(t in others for t in tags):
-                changes[rel] = {"tags": list(dict.fromkeys(keep if t in others else t
-                                                           for t in tags))}
-        out.append(Finding("duplicate-tag", f"{', '.join(others)} → {keep}  "
-                           f"({len(changes)} note(s); {keep} is used {uses.get(keep, 0)}×)",
-                           changes))
+                changes[rel] = {
+                    "tags": list(dict.fromkeys(keep if t in others else t for t in tags))
+                }
+        out.append(
+            Finding(
+                "duplicate-tag",
+                f"{', '.join(others)} → {keep}  "
+                f"({len(changes)} note(s); {keep} is used {uses.get(keep, 0)}×)",
+                changes,
+            )
+        )
     return out
 
 
@@ -203,9 +227,20 @@ def report(vault: Vault) -> Report:
     for rel in sorted(backlog & set(read)):
         text, note = read[rel]
         if note.parse_error:
-            notes.append(NoteFindings(rel, sha256(text), {}, [Finding(
-                "unreadable", f"frontmatter can't be read ({note.parse_error}); fix it by hand "
-                "in Obsidian")]))
+            notes.append(
+                NoteFindings(
+                    rel,
+                    sha256(text),
+                    {},
+                    [
+                        Finding(
+                            "unreadable",
+                            f"frontmatter can't be read ({note.parse_error}); fix it by hand "
+                            "in Obsidian",
+                        )
+                    ],
+                )
+            )
             continue
         found = check_note(rel, note.meta, facts, preferred)
         if found:
@@ -215,9 +250,17 @@ def report(vault: Vault) -> Report:
     for f in tags:  # a rename may touch notes with no other finding: remember their text too
         for rel in f.changes:
             shas.setdefault(rel, sha256((vault.root / rel).read_text(encoding="utf-8")))
-    return Report(notes=notes, tags=tags, backlog=len(backlog), audited=audited, shas=shas,
-                  states={r: states[r] for r in shas}, facts=facts, preferred=preferred,
-                  metas={r: read[r][1].meta for r in shas})
+    return Report(
+        notes=notes,
+        tags=tags,
+        backlog=len(backlog),
+        audited=audited,
+        shas=shas,
+        states={r: states[r] for r in shas},
+        facts=facts,
+        preferred=preferred,
+        metas={r: read[r][1].meta for r in shas},
+    )
 
 
 # ---- fixing ------------------------------------------------------------------------
@@ -232,8 +275,9 @@ def merge(fixes: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def apply(vault: Vault, changes: dict[str, dict[str, Any]], checked: Report,
-          batch: str | None = None) -> list[tuple[str, str | None]]:
+def apply(
+    vault: Vault, changes: dict[str, dict[str, Any]], checked: Report, batch: str | None = None
+) -> list[tuple[str, str | None]]:
     """Write approved fixes, one undo batch, frontmatter only and in place. A note changed since
     it was checked is refused (its text no longer matches the report). A backlog note becomes
     `audited`; a note the librarian already filed or vetted keeps its state (a tag rename can
@@ -247,12 +291,25 @@ def apply(vault: Vault, changes: dict[str, dict[str, Any]], checked: Report,
         if state == BACKLOG and not _settled(rel, change, checked):
             how = BACKLOG  # findings remain (a type still to choose): it stays in the backlog
         try:
-            apply_change(vault, rel, folder, change, expected_sha=checked.shas[rel], batch=batch,
-                         ledger_how=how)
+            apply_change(
+                vault,
+                rel,
+                folder,
+                change,
+                expected_sha=checked.shas[rel],
+                batch=batch,
+                ledger_how=how,
+            )
             out.append((rel, None))
         except (ApplyError, KeyError, OSError) as exc:
-            out.append((rel, str(exc) if not isinstance(exc, KeyError) else
-                        "not checked by this audit; refresh"))
+            out.append(
+                (
+                    rel,
+                    str(exc)
+                    if not isinstance(exc, KeyError)
+                    else "not checked by this audit; refresh",
+                )
+            )
     return out
 
 

@@ -77,8 +77,11 @@ def _section(out: list[Text], title: str, paths: list[str], style: str) -> None:
     out += [Text(""), Text(f"{title} ({len(paths)})", style="bold")]
     for p in paths[:LIST]:
         where, _, name = p.rpartition("/")
-        out.append(Text.assemble("  ", (name.removesuffix(".md"), style),
-                                 (f"  {where}" if where else "", "dim")))
+        out.append(
+            Text.assemble(
+                "  ", (name.removesuffix(".md"), style), (f"  {where}" if where else "", "dim")
+            )
+        )
     if len(paths) > LIST:
         out.append(Text(f"  … and {len(paths) - LIST} more", style="dim"))
 
@@ -103,8 +106,12 @@ class IndexPage(Screen):
         Binding("r", "reload", "Refresh"),
     ]
 
-    def __init__(self, vault: Vault, open_index: Callable[[], Index] | None,
-                 now: Callable[[], datetime] = datetime.now) -> None:
+    def __init__(
+        self,
+        vault: Vault,
+        open_index: Callable[[], Index] | None,
+        now: Callable[[], datetime] = datetime.now,
+    ) -> None:
         super().__init__()
         self.vault, self.open_index, self.now = vault, open_index, now
         self.stats: stats.IndexStats | None = None
@@ -151,17 +158,20 @@ class IndexPage(Screen):
 
     def show(self, index: stats.IndexStats, folders: dict[str, Folder]) -> None:
         self.stats, self.folders = index, folders
-        self.query_one("#bar", Static).update(page_bar(
-            "index", f"{index.indexed}/{index.total} notes indexed"))
+        self.query_one("#bar", Static).update(
+            page_bar("index", f"{index.indexed}/{index.total} notes indexed")
+        )
         self.query_one("#summary", Static).update(self._summary(index))
         self.query_one("#changes", Lines).show(self._changes(index))
         self._fill_tree(self.query_one("#find", Input).value)
 
     def _summary(self, s: stats.IndexStats) -> Text:
         if not s.exists:
-            return Text.assemble(("No index yet. ", "bold yellow"),
-                                 "u builds it: every filed note is embedded locally, which takes a "
-                                 "few minutes the first time.")
+            return Text.assemble(
+                ("No index yet. ", "bold yellow"),
+                "u builds it: every filed note is embedded locally, which takes a "
+                "few minutes the first time.",
+            )
         out = Text.assemble(("Related-notes index", "bold"), "\n")
         out.append(f"{s.indexed} of {s.total} notes current · {s.chunks} chunks\n")
         when = _ago(s.updated, self.now()) if s.updated else "(time not recorded yet)"
@@ -212,8 +222,9 @@ class IndexPage(Screen):
             parent = nodes.get(path.rsplit("/", 1)[0] if "/" in path else "")
             if parent is None:
                 continue
-            nodes[path] = parent.add(self._label(self.folders[path]), data=path,
-                                     expand=bool(find) or "/" not in path)
+            nodes[path] = parent.add(
+                self._label(self.folders[path]), data=path, expand=bool(find) or "/" not in path
+            )
         if find and not shown:
             self.query_one("#folder-info", Static).update(Text("no folder matches", style="dim"))
 
@@ -257,11 +268,17 @@ class IndexPage(Screen):
             if yes:
                 self._start(rebuild=True)
 
-        self.app.push_screen(ConfirmScreen(
-            "Rebuild the index from scratch?",
-            Text("Drops every embedding and embeds all filed notes again. That takes a few minutes "
-                 "and uses the embedding model the whole time. Cancelling part way leaves a "
-                 "partial index; the next update finishes it. Notes are not changed.")), done)
+        self.app.push_screen(
+            ConfirmScreen(
+                "Rebuild the index from scratch?",
+                Text(
+                    "Drops every embedding and embeds all filed notes again. That takes a few "
+                    "minutes and uses the embedding model the whole time. Cancelling part way "
+                    "leaves a partial index; the next update finishes it. Notes are not changed."
+                ),
+            ),
+            done,
+        )
 
     def action_cancel(self) -> None:
         if self.running:
@@ -299,8 +316,12 @@ class IndexPage(Screen):
         try:
             with self.open_index() as idx:  # type: ignore[misc]
                 counts = idx.update(rebuild=rebuild, progress=progress)
-            done = ", ".join(f"{k} {v}" for k, v in counts.items()
-                             if v and k not in ("unchanged", "chunks")) or "nothing to do"
+            done = (
+                ", ".join(
+                    f"{k} {v}" for k, v in counts.items() if v and k not in ("unchanged", "chunks")
+                )
+                or "nothing to do"
+            )
             message, severity = f"index updated: {done}", "information"
         except Cancelled:
             message, severity = "Update cancelled; what was embedded is kept.", "warning"

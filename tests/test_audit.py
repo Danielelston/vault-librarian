@@ -16,18 +16,20 @@ from vault_librarian.writer import UndoLog, apply_change, sha256, split_header, 
 PROBLEMS = {
     "Projects/alpha/Design/Wrong case.md": "---\ntype: Design\nproject: alpha\n---\nBody A.\n",
     "Projects/alpha/Design/No type.md": "Just text, no frontmatter.\n",
-    "Projects/beta/Ops/Bad tags.md":
-        "---\ntype: ops\nproject: beta\ntags: [Home Lab, ok-tag]\n---\nBody B.\n",
-    "Areas/Homelab/Both owners.md":
-        "---\ntype: how-to\narea: homelab\nproject: alpha\n---\nBody C.\n",
+    "Projects/beta/Ops/Bad tags.md": (
+        "---\ntype: ops\nproject: beta\ntags: [Home Lab, ok-tag]\n---\nBody B.\n"
+    ),
+    "Areas/Homelab/Both owners.md": (
+        "---\ntype: how-to\narea: homelab\nproject: alpha\n---\nBody C.\n"
+    ),
     "Projects/alpha/Mislabelled.md": "---\ntype: design\nproject: beta\n---\nBody D.\n",
-    "Resources/Vault/Unknown project.md":
-        "---\ntype: reference\nproject: gamma\n---\nBody E.\n",
+    "Resources/Vault/Unknown project.md": "---\ntype: reference\nproject: gamma\n---\nBody E.\n",
     "Resources/Vault/Odd type.md": "---\ntype: whatsit\n---\nBody F.\n",
     "Areas/Homelab/Dup one.md": "---\ntype: how-to\narea: homelab\ntags: [homelab]\n---\nG.\n",
     "Areas/Homelab/Dup two.md": "---\ntype: how-to\narea: homelab\ntags: [homelab]\n---\nH.\n",
-    "Areas/Homelab/Dup three.md":
-        "---\ntype: how-to\narea: homelab\ntags: [home-lab, x]\n---\nI.\n",
+    "Areas/Homelab/Dup three.md": (
+        "---\ntype: how-to\narea: homelab\ntags: [home-lab, x]\n---\nI.\n"
+    ),
 }
 ANSWER_KEY = {
     "Projects/alpha/Design/Wrong case.md": {"type"},
@@ -48,8 +50,14 @@ def vault(tmp_path):
     for rel, text in PROBLEMS.items():
         (v.root / rel).write_text(text)
     src = "Inbox/loose idea.md"
-    apply_change(v, src, "Resources/Vault", {"type": "idea", "tags": ["Bad Tag"]},
-                 expected_sha=sha256((v.root / src).read_text()), batch="filed")
+    apply_change(
+        v,
+        src,
+        "Resources/Vault",
+        {"type": "idea", "tags": ["Bad Tag"]},
+        expected_sha=sha256((v.root / src).read_text()),
+        batch="filed",
+    )
     Ledger.for_vault(v).forget(FILED)  # as if filed before the ledger existed
     Ledger.for_vault(v).path.unlink()  # start the ledger now: problems are the baseline
     return v
@@ -80,13 +88,17 @@ def test_findings_match_the_answer_key(vault):
 def test_fixes_follow_the_facts(vault):
     found = {n.path: {f.kind: f for f in n.findings} for n in audit.report(vault).notes}
     assert found["Projects/alpha/Design/Wrong case.md"]["type"].changes == {
-        "Projects/alpha/Design/Wrong case.md": {"type": "design"}}
+        "Projects/alpha/Design/Wrong case.md": {"type": "design"}
+    }
     assert found["Projects/beta/Ops/Bad tags.md"]["tag"].changes == {
-        "Projects/beta/Ops/Bad tags.md": {"tags": ["homelab", "ok-tag"]}}  # vault spelling
+        "Projects/beta/Ops/Bad tags.md": {"tags": ["homelab", "ok-tag"]}
+    }  # vault spelling
     assert found["Areas/Homelab/Both owners.md"]["area"].changes == {
-        "Areas/Homelab/Both owners.md": {"project": None}}
+        "Areas/Homelab/Both owners.md": {"project": None}
+    }
     assert found["Projects/alpha/Mislabelled.md"]["project"].changes == {
-        "Projects/alpha/Mislabelled.md": {"project": "alpha"}}
+        "Projects/alpha/Mislabelled.md": {"project": "alpha"}
+    }
     assert not found["Resources/Vault/Odd type.md"]["type"].fixable  # no close known type
     assert not found["Projects/alpha/Design/No type.md"]["no-type"].fixable
 
@@ -103,8 +115,10 @@ def test_notes_filed_by_the_librarian_are_not_flagged(vault):
 def test_a_fix_writes_frontmatter_only_and_undo_restores_it_exactly(vault):
     before, texts = snapshot(vault), bodies(vault)
     found = audit.report(vault)
-    fixes = audit.merge([f.changes for n in found.notes for f in n.findings if f.fixable]
-                        + [f.changes for f in found.tags])
+    fixes = audit.merge(
+        [f.changes for n in found.notes for f in n.findings if f.fixable]
+        + [f.changes for f in found.tags]
+    )
     results = audit.apply(vault, fixes, found, batch="audit-test")
     assert all(err is None for _, err in results) and len(results) == len(fixes)
     assert bodies(vault) == texts  # every body byte-identical, every note where it was
@@ -120,8 +134,9 @@ def test_a_fix_writes_frontmatter_only_and_undo_restores_it_exactly(vault):
 
 def test_a_tag_rename_keeps_a_filed_notes_ledger_state(vault):
     Ledger.for_vault(vault).record(FILED, "applied")
-    (vault.root / FILED).write_text((vault.root / FILED).read_text().replace(
-        "Bad Tag", "home-lab"))  # FILED now holds the spelling the vault uses least
+    (vault.root / FILED).write_text(
+        (vault.root / FILED).read_text().replace("Bad Tag", "home-lab")
+    )  # FILED now holds the spelling the vault uses least
     dup3 = vault.root / "Areas/Homelab/Dup three.md"
     dup3.write_text(dup3.read_text().replace("home-lab", "homelab"))
     found = audit.report(vault)
@@ -162,8 +177,9 @@ async def audit_page(pilot, app) -> AuditPage:
 
 def pick(page: AuditPage, option_id: str) -> None:
     options = page.query_one("#findings")
-    options.highlighted = next(i for i in range(options.option_count)
-                               if options.get_option_at_index(i).id == option_id)
+    options.highlighted = next(
+        i for i in range(options.option_count) if options.get_option_at_index(i).id == option_id
+    )
 
 
 def test_fixing_a_note_from_the_page_after_confirming(vault):

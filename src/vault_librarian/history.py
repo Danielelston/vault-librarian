@@ -79,8 +79,11 @@ def frontmatter_diff(record: dict[str, Any]) -> list[tuple[str, str, str]]:
         new = parse_header(record.get("new_header", ""))
     except ValueError:
         return []
-    return [(k, show(old.get(k)), show(new.get(k))) for k in dict.fromkeys([*old, *new])
-            if old.get(k) != new.get(k)]
+    return [
+        (k, show(old.get(k)), show(new.get(k)))
+        for k in dict.fromkeys([*old, *new])
+        if old.get(k) != new.get(k)
+    ]
 
 
 def show(value: Any) -> str:
@@ -112,9 +115,11 @@ def restore_lines(changes: list[Change]) -> str:
     return "\n".join(lines)
 
 
-UNDO_NOTE = ("\n\nFrontmatter is restored and the appended Related links removed. Edits to the "
-             "note body since are kept. A note edited in its frontmatter or links since is left "
-             "alone and reported.")
+UNDO_NOTE = (
+    "\n\nFrontmatter is restored and the appended Related links removed. Edits to the "
+    "note body since are kept. A note edited in its frontmatter or links since is left "
+    "alone and reported."
+)
 
 
 class HistoryPage(Screen):
@@ -133,8 +138,12 @@ class HistoryPage(Screen):
         Binding("r", "reload", "Refresh"),
     ]
 
-    def __init__(self, vault: Vault, now: Callable[[], datetime] = datetime.now,
-                 busy: Callable[[], bool] = lambda: False) -> None:
+    def __init__(
+        self,
+        vault: Vault,
+        now: Callable[[], datetime] = datetime.now,
+        busy: Callable[[], bool] = lambda: False,
+    ) -> None:
         super().__init__()
         self.vault, self.now = vault, now
         self.busy = busy  # True while the Inbox page is applying: undo waits for it
@@ -168,8 +177,11 @@ class HistoryPage(Screen):
         self.marked &= {c.id for c in self.changes.values() if not c.undone}
         applied = sum(len(b.applied) for b in self.batches)
         undone = len(self.changes) - applied
-        self.query_one("#bar", Static).update(page_bar(
-            "history", f"{applied} applied · {undone} undone · {len(self.batches)} batch(es)"))
+        self.query_one("#bar", Static).update(
+            page_bar(
+                "history", f"{applied} applied · {undone} undone · {len(self.batches)} batch(es)"
+            )
+        )
         self._redraw()
 
     def _redraw(self) -> None:
@@ -178,8 +190,9 @@ class HistoryPage(Screen):
         now = self.now()
         rows: list[Option] = []
         for b in self.batches:
-            head = Text.assemble(("batch ", "dim"), (b.id, "bold"),
-                                 (f"  {len(b.applied)} applied", ""))
+            head = Text.assemble(
+                ("batch ", "dim"), (b.id, "bold"), (f"  {len(b.applied)} applied", "")
+            )
             if len(b.applied) < len(b.changes):
                 head.append(f" · {len(b.changes) - len(b.applied)} undone", "dim")
             rows.append(Option(head, id=f"b:{b.id}"))
@@ -188,9 +201,13 @@ class HistoryPage(Screen):
         options.clear_options()
         options.add_options(rows)
         if not rows:
-            self.query_one("#info", Static).update(Text(
-                "No changes applied yet. Notes filed from the Inbox show up here, and can be "
-                "undone.", style="dim"))
+            self.query_one("#info", Static).update(
+                Text(
+                    "No changes applied yet. Notes filed from the Inbox show up here, and can be "
+                    "undone.",
+                    style="dim",
+                )
+            )
             return
         ids = [r.id for r in rows]
         options.highlighted = ids.index(keep) if keep in ids else (1 if len(rows) > 1 else 0)
@@ -200,10 +217,22 @@ class HistoryPage(Screen):
         mark = ("■ ", "bold yellow") if c.id in self.marked else ("  ", "")
         folder = c.record["dst"].rsplit("/", 1)[0] if "/" in c.record["dst"] else ""
         if c.undone:
-            return Text.assemble("  ", mark, (f"{_ago(c.time, now):>8}  ", "dim"),
-                                 ("↶ ", "red"), (c.name, "dim strike"), (f" → {folder}", "dim"))
-        return Text.assemble("  ", mark, (f"{_ago(c.time, now):>8}  ", "dim"), ("✓ ", "green"),
-                             c.name, (f" → {folder}", "dim"))
+            return Text.assemble(
+                "  ",
+                mark,
+                (f"{_ago(c.time, now):>8}  ", "dim"),
+                ("↶ ", "red"),
+                (c.name, "dim strike"),
+                (f" → {folder}", "dim"),
+            )
+        return Text.assemble(
+            "  ",
+            mark,
+            (f"{_ago(c.time, now):>8}  ", "dim"),
+            ("✓ ", "green"),
+            c.name,
+            (f" → {folder}", "dim"),
+        )
 
     def _here(self) -> Batch | Change | None:
         options = self.query_one("#changes", OptionList)
@@ -231,8 +260,10 @@ class HistoryPage(Screen):
         now = self.now()
         if isinstance(here, Batch):
             out = Text.assemble(("Batch ", "bold"), (here.id, "bold"), "\n")
-            out.append(f"{len(here.applied)} applied, {len(here.changes) - len(here.applied)} "
-                       "undone\n\n", "dim")
+            out.append(
+                f"{len(here.applied)} applied, {len(here.changes) - len(here.applied)} undone\n\n",
+                "dim",
+            )
             for c in here.changes:
                 out.append("↶ " if c.undone else "✓ ", "red" if c.undone else "green")
                 out.append(f"{c.name}\n", "dim strike" if c.undone else "")
@@ -309,21 +340,23 @@ class HistoryPage(Screen):
 
     def _confirm(self, changes: list[Change], title: str) -> None:
         if self.busy():
-            self.notify("The Inbox page is applying a change; undo when it has finished.",
-                        severity="warning")
+            self.notify(
+                "The Inbox page is applying a change; undo when it has finished.",
+                severity="warning",
+            )
             return
 
         def done(yes: bool | None) -> None:
             if yes:
                 self.undo([c.id for c in changes])
 
-        self.app.push_screen(ConfirmScreen(title, Text(restore_lines(changes) + UNDO_NOTE)),
-                             done)
+        self.app.push_screen(ConfirmScreen(title, Text(restore_lines(changes) + UNDO_NOTE)), done)
 
     def undo(self, ids: list[str]) -> None:
         if self.busy():  # it may have started while the confirm was open
-            self.notify("The Inbox page is applying a change; nothing was undone.",
-                        severity="warning")
+            self.notify(
+                "The Inbox page is applying a change; nothing was undone.", severity="warning"
+            )
             return
         results = undo_entries(self.vault, ids)
         failed = [(e, err) for e, err in results if err]
@@ -334,4 +367,3 @@ class HistoryPage(Screen):
             self.notify(f"not undone: {error}", severity="error", timeout=10)
         self.marked -= set(ids)
         self.load()
-

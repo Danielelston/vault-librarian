@@ -148,8 +148,10 @@ def test_edit_form_refuses_a_hard_limit_but_allows_a_new_folder_after_a_confirm(
         assert isinstance(app.screen, EditScreen)
         assert "excluded" in str(form.query_one("#error").render())
         form.query_one("#folder").value = "Resources/Invented"  # new: a warning, not a refusal
-        await until(pilot, lambda: "new folder: Resources/Invented/" in str(
-            form.query_one("#error").render()))
+        await until(
+            pilot,
+            lambda: "new folder: Resources/Invented/" in str(form.query_one("#error").render()),
+        )
         form.query_one("#type").value = "idea"
         form.query_one("#project").value = ""
         await pilot.press("ctrl+s")
@@ -281,8 +283,16 @@ def test_quit_with_marked_notes_warns_once(vault):
     assert result.unfinished == 1 and snapshot(vault) == before
 
 
-FOLDERS = ("Areas", "Areas/Homelab", "Areas/Health", "Projects", "Projects/alpha",
-           "Projects/alpha/Design", "Resources", "Resources/Vault")
+FOLDERS = (
+    "Areas",
+    "Areas/Homelab",
+    "Areas/Health",
+    "Projects",
+    "Projects/alpha",
+    "Projects/alpha/Design",
+    "Resources",
+    "Resources/Vault",
+)
 
 
 def test_folder_level_lists_one_level_filtered_by_what_is_typed():

@@ -101,10 +101,18 @@ class Chart(Static):
 
 
 EVENT_MARK = {
-    "arrived": ("+", "cyan"), "proposed": ("…", "dim"), "approved": ("✓", "green"),
-    "applied": ("✓", "green"), "edited": ("✎", "yellow"), "rejected": ("✗", "red"),
-    "skipped": ("–", "dim"), "failed": ("!", "red"), "undone": ("↶", "magenta"),
-    "parked": ("⏸", "cyan"), "unparked": ("▶", "cyan"), "kept": ("=", "green"),
+    "arrived": ("+", "cyan"),
+    "proposed": ("…", "dim"),
+    "approved": ("✓", "green"),
+    "applied": ("✓", "green"),
+    "edited": ("✎", "yellow"),
+    "rejected": ("✗", "red"),
+    "skipped": ("–", "dim"),
+    "failed": ("!", "red"),
+    "undone": ("↶", "magenta"),
+    "parked": ("⏸", "cyan"),
+    "unparked": ("▶", "cyan"),
+    "kept": ("=", "green"),
 }
 
 
@@ -128,8 +136,12 @@ class Timeline(Static):
         lines = []
         for e in self.events[:rows]:
             mark, style = EVENT_MARK.get(e.kind, ("·", ""))
-            line = Text.assemble((f"{_ago(e.time, self.now):>8}  ", "dim"), (f"{mark} ", style),
-                                 (f"{e.kind:<9}", style), e.name)
+            line = Text.assemble(
+                (f"{_ago(e.time, self.now):>8}  ", "dim"),
+                (f"{mark} ", style),
+                (f"{e.kind:<9}", style),
+                e.name,
+            )
             if e.detail:
                 line.append(f" → {e.detail}", "dim")
             lines.append(one_line(line, width))
@@ -143,12 +155,14 @@ ACTIVITY_MIN = 8  # rows the activity panel needs to be worth showing in a colum
 SPOTS = ("left", "col1", "col2")
 
 
-def place_activity(free: dict[str, int], current: str, need: int = ACTIVITY_MIN,
-                   margin: int = 3) -> str:
+def place_activity(
+    free: dict[str, int], current: str, need: int = ACTIVITY_MIN, margin: int = 3
+) -> str:
     """Which column the activity panel goes in: under the cards while they leave it `need` rows,
     else the chart column with the most spare rows, if any has `need`. `free` holds the spare rows
     of each column with activity taken out; a missing column is not on screen. A move needs
     `margin` rows more than staying, so resizing does not make it flicker."""
+
     def room(spot: str) -> int:
         return free.get(spot, -1) - (0 if spot == current else margin)
 
@@ -200,15 +214,21 @@ def health_line(checks: list[Any]) -> Text:
     if reach and not reach.ok:
         add(False, "ollama not reachable", "ollama reachable", "ollama chat model")
     elif chat:
-        add(chat.ok, f"ollama {chat.detail.split(' ')[0]}" + ("" if chat.ok else " missing"),
-            "ollama reachable", "ollama chat model")
+        add(
+            chat.ok,
+            f"ollama {chat.detail.split(' ')[0]}" + ("" if chat.ok else " missing"),
+            "ollama reachable",
+            "ollama chat model",
+        )
     conventions = [c for name, c in by.items() if name.startswith("conventions: ")]
     if conventions:
         missing = [c.name.split("/")[-1].removesuffix(".md") for c in conventions if not c.ok]
         required_missing = any(c.required and not c.ok for c in conventions)
-        add(False if required_missing else (None if missing else True),
+        add(
+            False if required_missing else (None if missing else True),
             "conventions" + (f" ({', '.join(missing)} missing)" if missing else ""),
-            *(c.name for c in conventions))
+            *(c.name for c in conventions),
+        )
     if private := by.get("private folders"):
         count = 0 if private.detail.startswith("none") else len(private.detail.split(","))
         add(private.ok, f"private: {count}", "private folders")
@@ -234,8 +254,12 @@ def _days(days: float) -> str:
     return f"{int(days)}d" if days < 60 else f"{int(days // 30)}mo"
 
 
-FIT = {"fits": ("✓ fits", "green"), "tight": ("~ tight", "yellow"), "no": ("✗ too big", "red"),
-       "?": ("? no GPU", "dim")}
+FIT = {
+    "fits": ("✓ fits", "green"),
+    "tight": ("~ tight", "yellow"),
+    "no": ("✗ too big", "red"),
+    "?": ("? no GPU", "dim"),
+}
 
 
 def model_lines(status: ModelStatus, now: datetime) -> Text:
@@ -250,7 +274,8 @@ def model_lines(status: ModelStatus, now: datetime) -> Text:
                 mins = int((m.expires - now).total_seconds() // 60)
                 left = f" · unloads in {mins}m" if mins >= 0 else ""
             out.append("loaded  ", "dim").append(m.name, "bold green").append(
-                f"  {m.vram_gb:g} GB VRAM{left}\n", "dim")
+                f"  {m.vram_gb:g} GB VRAM{left}\n", "dim"
+            )
     else:
         out.append("nothing loaded (the first proposal loads the model)\n", "dim")
     if not status.installed:
@@ -341,49 +366,90 @@ class HomeScreen(Screen):
                 with VerticalScroll(id="cards"):
                     root = self.ctx.vault.root
                     if missing := [f for f in CONVENTION_FILES if not (root / f).is_file()]:
-                        yield card("!", "No conventions doc", Static(Text(
-                            f"missing: {', '.join(missing)}\nDraft one with "
-                            "`vlib survey > draft.md`, review it, and save it there. The agent "
-                            "reads its rules from it.")),
-                            cls="warn")
-                    yield card("1", "Inbox", Static(id="inbox-line"),
-                               OptionList(id="inbox-list"),
-                               Static(Text("arrived per day, 30 days", style="dim"),
-                                      classes="chart"),
-                               Sparkline([], id="arrived", classes="chart"),
-                               Static(id="ages", classes="chart"))
-                    yield card("2", "History", Static(id="history-line"),
-                               Static(Text("filed per day, 30 days", style="dim"),
-                                      classes="chart"),
-                               Sparkline([], id="filed", classes="chart"),
-                               Lines(id="recent"))
-                    yield card("3", "Index", Static(id="index-line"), Static(id="index-meter",
-                                                                            classes="chart"),
-                               id="index-card")
+                        yield card(
+                            "!",
+                            "No conventions doc",
+                            Static(
+                                Text(
+                                    f"missing: {', '.join(missing)}\nDraft one with "
+                                    "`vlib survey > draft.md`, review it, and save it there. "
+                                    "The agent reads its rules from it."
+                                )
+                            ),
+                            cls="warn",
+                        )
+                    yield card(
+                        "1",
+                        "Inbox",
+                        Static(id="inbox-line"),
+                        OptionList(id="inbox-list"),
+                        Static(Text("arrived per day, 30 days", style="dim"), classes="chart"),
+                        Sparkline([], id="arrived", classes="chart"),
+                        Static(id="ages", classes="chart"),
+                    )
+                    yield card(
+                        "2",
+                        "History",
+                        Static(id="history-line"),
+                        Static(Text("filed per day, 30 days", style="dim"), classes="chart"),
+                        Sparkline([], id="filed", classes="chart"),
+                        Lines(id="recent"),
+                    )
+                    yield card(
+                        "3",
+                        "Index",
+                        Static(id="index-line"),
+                        Static(id="index-meter", classes="chart"),
+                        id="index-card",
+                    )
                     yield card("4", "Audit", Static(id="audit-line"), id="audit-card")
-                    yield card("p", "Parked", Static(id="parked-line"), OptionList(id="parked"),
-                               Static(Text("↑↓ choose · enter unpark", style="dim")))
-                    yield card("b", "Paused batches", Static(id="batches-line"),
-                               OptionList(id="batches"),
-                               Static(Text("↑↓ choose · enter resume · x discard", style="dim")))
+                    yield card(
+                        "p",
+                        "Parked",
+                        Static(id="parked-line"),
+                        OptionList(id="parked"),
+                        Static(Text("↑↓ choose · enter unpark", style="dim")),
+                    )
+                    yield card(
+                        "b",
+                        "Paused batches",
+                        Static(id="batches-line"),
+                        OptionList(id="batches"),
+                        Static(Text("↑↓ choose · enter resume · x discard", style="dim")),
+                    )
                 yield card("·", "Activity", Timeline(id="timeline"), id="activity")
             with Vertical(id="charts"):
                 with Vertical(id="col1", classes="col"):
                     yield panel("agent trust, per week", Chart(id="trust"))
                     yield panel("where filed notes went · 30 days", Chart(id="where"))
                     yield panel("confidence vs reality", Chart(id="calibration"), cls="wide-only")
-                    yield panel("corrections · proposed → final", Chart(id="corrections",
-                                                                         fill=True),
-                                id="corrections-panel")
-                    yield card("·", "Activity", Timeline(id="timeline-col1"),
-                               id="activity-col1", cls="activity-away")
+                    yield panel(
+                        "corrections · proposed → final",
+                        Chart(id="corrections", fill=True),
+                        id="corrections-panel",
+                    )
+                    yield card(
+                        "·",
+                        "Activity",
+                        Timeline(id="timeline-col1"),
+                        id="activity-col1",
+                        cls="activity-away",
+                    )
                 with Vertical(id="col2", classes="col"):
                     yield panel("eval · exact folder", Chart(id="eval-cols"))
-                    yield panel("proposal time", Static(id="latency-line"),
-                                Sparkline([], id="latency", classes="lat"))
+                    yield panel(
+                        "proposal time",
+                        Static(id="latency-line"),
+                        Sparkline([], id="latency", classes="lat"),
+                    )
                     yield panel("models", Static(id="models"))
-                    yield card("·", "Activity", Timeline(id="timeline-col2"),
-                               id="activity-col2", cls="activity-away")
+                    yield card(
+                        "·",
+                        "Activity",
+                        Timeline(id="timeline-col2"),
+                        id="activity-col2",
+                        cls="activity-away",
+                    )
         yield Static(Text("health: checking…", style="dim"), id="health")
         yield Footer()
 
@@ -412,8 +478,11 @@ class HomeScreen(Screen):
         charts_h = self.query_one("#charts").size.height
         if self.has_class("-medium"):  # stacked: both columns share the height
             other = "col2" if column == "col1" else "col1"
-            used += sum(c.outer_size.height for c in self.query_one(f"#{other}").children
-                        if c.display and not c.has_class("activity-away"))
+            used += sum(
+                c.outer_size.height
+                for c in self.query_one(f"#{other}").children
+                if c.display and not c.has_class("activity-away")
+            )
         return charts_h - used
 
     def place_activity(self) -> None:
@@ -479,8 +548,11 @@ class HomeScreen(Screen):
         try:
             checks = self.ctx.checks()
         except Exception as exc:  # health is a hint, never a crash
-            checks = [type("C", (), {"name": "doctor", "ok": False, "detail": str(exc),
-                                     "required": True})()]
+            checks = [
+                type(
+                    "C", (), {"name": "doctor", "ok": False, "detail": str(exc), "required": True}
+                )()
+            ]
         self.app.call_from_thread(self.show_health, checks)
 
     def show_health(self, checks: list[Any]) -> None:
@@ -501,49 +573,84 @@ class HomeScreen(Screen):
         if inbox.parked:
             line.append(" · ").append(str(inbox.parked), "bold").append(" parked")
         if self.batches:
-            line.append(f" · resumes batch {self.batches[0].id} ({len(self.batches[0].paused)} "
-                        "paused)", "dim")
+            line.append(
+                f" · resumes batch {self.batches[0].id} ({len(self.batches[0].paused)} paused)",
+                "dim",
+            )
         q("#inbox-line", Static).update(line)
         waiting = q("#inbox-list", OptionList)
         waiting.clear_options()
         room = max(20, q("#left").size.width - 8)  # the card's border, padding and scrollbar
-        waiting.add_options([
-            Option(one_line(Text.assemble(
-                (f"{_days(w.days):>4}  ", "dim"), (w.title, "bold"),
-                (f"  in {w.path.rsplit('/', 1)[0]}" if w.in_place else "", "cyan"),
-                (f"  {w.snippet}" if w.snippet else "", "dim")), room), id=w.path)
-            for w in inbox.notes
-        ])
+        waiting.add_options(
+            [
+                Option(
+                    one_line(
+                        Text.assemble(
+                            (f"{_days(w.days):>4}  ", "dim"),
+                            (w.title, "bold"),
+                            (f"  in {w.path.rsplit('/', 1)[0]}" if w.in_place else "", "cyan"),
+                            (f"  {w.snippet}" if w.snippet else "", "dim"),
+                        ),
+                        room,
+                    ),
+                    id=w.path,
+                )
+                for w in inbox.notes
+            ]
+        )
         waiting.display = bool(inbox.notes)
         for timeline in self.query(Timeline):
             timeline.show_events(d["activity"], now)
         self.call_after_refresh(self.place_activity)
         self.parked = d["parked"]
         q("#parked-line", Static).update(
-            Text.assemble((str(len(self.parked)), "bold"), " parked · back when edited or the "
-                          "snooze ends") if self.parked else Text("none parked", style="dim"))
+            Text.assemble(
+                (str(len(self.parked)), "bold"), " parked · back when edited or the snooze ends"
+            )
+            if self.parked
+            else Text("none parked", style="dim")
+        )
         parked_list = q("#parked", OptionList)
         parked_list.clear_options()
-        parked_list.add_options([
-            Option(one_line(Text.assemble((rel.rsplit("/", 1)[-1].removesuffix(".md"), "bold"),
-                                          (f"  until {r['until'][:10]}", "dim")), room), id=rel)
-            for rel, r in self.parked.items()
-        ])
+        parked_list.add_options(
+            [
+                Option(
+                    one_line(
+                        Text.assemble(
+                            (rel.rsplit("/", 1)[-1].removesuffix(".md"), "bold"),
+                            (f"  until {r['until'][:10]}", "dim"),
+                        ),
+                        room,
+                    ),
+                    id=rel,
+                )
+                for rel, r in self.parked.items()
+            ]
+        )
         parked_list.display = bool(self.parked)
         q("#arrived", Sparkline).data = inbox.arrived
-        q("#ages", Static).update(Text("waiting for\n", style="dim").append_text(
-            charts.hbars(inbox.ages, 18, "yellow")) if inbox.waiting else Text(""))
+        q("#ages", Static).update(
+            Text("waiting for\n", style="dim").append_text(charts.hbars(inbox.ages, 18, "yellow"))
+            if inbox.waiting
+            else Text("")
+        )
 
-        q("#history-line", Static).update(Text.assemble(
-            (str(hist.this_week), "bold"), " applied this week · last ",
-            _ago(hist.last, now), f" · {hist.undone} undone"))
+        q("#history-line", Static).update(
+            Text.assemble(
+                (str(hist.this_week), "bold"),
+                " applied this week · last ",
+                _ago(hist.last, now),
+                f" · {hist.undone} undone",
+            )
+        )
         q("#filed", Sparkline).data = hist.filed
         recent = []
         for e in hist.recent[:3]:
             t = stats._time(e.get("time"))
             folder, _, name = e["dst"].rpartition("/")
-            recent.append(Text.assemble((f"{_ago(t, now):>8}  ", "dim"), name,
-                                        (f" → {folder}", "dim")))
+            recent.append(
+                Text.assemble((f"{_ago(t, now):>8}  ", "dim"), name, (f" → {folder}", "dim"))
+            )
         if hist.recent:
             recent.append(Text("u undo the newest", style="dim"))
         q("#recent", Lines).show(recent)
@@ -553,30 +660,47 @@ class HomeScreen(Screen):
         if not idx.exists:
             q("#index-line", Static).update(Text("no index yet: run `vlib index`", style="yellow"))
         elif idx.fresh:
-            q("#index-line", Static).update(Text.assemble(("up to date", "green"),
-                                                         f" · {idx.indexed} notes"))
+            q("#index-line", Static).update(
+                Text.assemble(("up to date", "green"), f" · {idx.indexed} notes")
+            )
         else:
             parts = [f"{idx.stale} notes new or changed"]
             if idx.new_folders:
                 parts.append(f"{len(idx.new_folders)} new folder(s)")
             if idx.removed:
                 parts.append(f"{idx.removed} removed")
-            q("#index-line", Static).update(Text("⚠ " + " · ".join(parts) + " since last update",
-                                                 style="yellow"))
+            q("#index-line", Static).update(
+                Text("⚠ " + " · ".join(parts) + " since last update", style="yellow")
+            )
         q("#index-meter", Static).update(charts.meter("indexed", idx.indexed, idx.total))
 
         self.load_audit()
 
-        q("#batches-line", Static).update(Text.assemble(
-            (str(len(self.batches)), "bold"), " paused · ", (str(paused), "bold"), " notes waiting")
-            if self.batches else Text("none paused", style="dim"))
+        q("#batches-line", Static).update(
+            Text.assemble(
+                (str(len(self.batches)), "bold"),
+                " paused · ",
+                (str(paused), "bold"),
+                " notes waiting",
+            )
+            if self.batches
+            else Text("none paused", style="dim")
+        )
         options = q("#batches", OptionList)
         options.clear_options()
-        options.add_options([
-            Option(Text.assemble((b.id, "bold"), f"   {len(b.paused)} paused · started ",
-                                 _ago(b.started, now)), id=b.id)
-            for b in self.batches
-        ])
+        options.add_options(
+            [
+                Option(
+                    Text.assemble(
+                        (b.id, "bold"),
+                        f"   {len(b.paused)} paused · started ",
+                        _ago(b.started, now),
+                    ),
+                    id=b.id,
+                )
+                for b in self.batches
+            ]
+        )
         options.display = bool(self.batches)
 
         q("#trust", Chart).plot(lambda w, rows: charts.stacked(dec.weeks, 0, fit=w))
@@ -586,9 +710,15 @@ class HomeScreen(Screen):
         def corrections(w: int, rows: int) -> Text:
             if not fixes:
                 return Text("no corrections yet: edits and rejections show here", style="dim")
-            lines = [Text.assemble((f"×{n:<3}", "bold"), (was, "yellow"), (" → ", "dim"),
-                                   (now_, "red" if now_ == stats.REJECTED else "green"))
-                     for was, now_, n in fixes[:rows]]
+            lines = [
+                Text.assemble(
+                    (f"×{n:<3}", "bold"),
+                    (was, "yellow"),
+                    (" → ", "dim"),
+                    (now_, "red" if now_ == stats.REJECTED else "green"),
+                )
+                for was, now_, n in fixes[:rows]
+            ]
             more = len(fixes) - rows
             if more > 0:
                 lines.append(Text(f"… {more} more", style="dim"))
@@ -599,9 +729,9 @@ class HomeScreen(Screen):
         def calibration(w: int, rows: int) -> Text:
             if not dec.calibration:
                 return Text("no decisions logged yet", style="dim")
-            return charts.hbars(dec.calibration, 0, "green", fit=w,
-                                suffix=lambda r: f" {r[1]}%  n={r[2]}").append(
-                "\napproved as proposed, by confidence", "dim")
+            return charts.hbars(
+                dec.calibration, 0, "green", fit=w, suffix=lambda r: f" {r[1]}%  n={r[2]}"
+            ).append("\napproved as proposed, by confidence", "dim")
 
         q("#calibration", Chart).plot(calibration)
         evals = d["evals"]
@@ -610,9 +740,15 @@ class HomeScreen(Screen):
         q("#eval-cols", Chart).plot(lambda w, rows: charts.columns(cols, fit=w))
         if dec.seconds:
             med = sorted(dec.seconds)[len(dec.seconds) // 2]
-            q("#latency-line", Static).update(Text.assemble(
-                (f"last {len(dec.seconds)} proposals · median ", "dim"), f"{med:.0f}s",
-                (" · max ", "dim"), f"{max(dec.seconds):.0f}s", (f" · {dec.model}", "dim")))
+            q("#latency-line", Static).update(
+                Text.assemble(
+                    (f"last {len(dec.seconds)} proposals · median ", "dim"),
+                    f"{med:.0f}s",
+                    (" · max ", "dim"),
+                    f"{max(dec.seconds):.0f}s",
+                    (f" · {dec.model}", "dim"),
+                )
+            )
         else:
             q("#latency-line", Static).update(Text("no proposals logged yet", style="dim"))
         q("#latency", Sparkline).data = dec.seconds
@@ -627,13 +763,20 @@ class HomeScreen(Screen):
         q = self.query_one
         q("#audit-card").set_class(bool(found.count), "warn")
         if found.count:
-            line = Text.assemble(("⚠ ", "yellow"), (str(found.count), "bold"), " finding(s) in ",
-                                 (str(len(found.notes) + len(found.tags)), "bold"),
-                                 " note(s) or tag(s) · ", (str(found.backlog), "bold"),
-                                 " note(s) from before the librarian left to audit")
+            line = Text.assemble(
+                ("⚠ ", "yellow"),
+                (str(found.count), "bold"),
+                " finding(s) in ",
+                (str(len(found.notes) + len(found.tags)), "bold"),
+                " note(s) or tag(s) · ",
+                (str(found.backlog), "bold"),
+                " note(s) from before the librarian left to audit",
+            )
         elif found.backlog:
-            line = Text.assemble((str(found.backlog), "bold"), " note(s) from before the "
-                                 "librarian, all passing the checks")
+            line = Text.assemble(
+                (str(found.backlog), "bold"),
+                " note(s) from before the librarian, all passing the checks",
+            )
         else:
             line = Text("every note filed or audited", style="green")
         q("#audit-line", Static).update(line)
@@ -676,10 +819,10 @@ class HomeScreen(Screen):
         options = self.query_one("#batches", OptionList)
         if self.focused is not options or options.highlighted is None:
             return
-        batch = next(b for b in self.batches if b.id == options.get_option_at_index(
-            options.highlighted).id)
-        if self.app.inbox is not None and self.app.inbox.batch == batch.id \
-                and self.app.inbox.shown:
+        batch = next(
+            b for b in self.batches if b.id == options.get_option_at_index(options.highlighted).id
+        )
+        if self.app.inbox is not None and self.app.inbox.batch == batch.id and self.app.inbox.shown:
             self.notify("That batch is open in the Inbox page.", severity="warning")
             return
 
@@ -690,18 +833,24 @@ class HomeScreen(Screen):
                 self.notify(f"discarded batch {batch.id}")
                 self.load()
 
-        self.app.push_screen(ConfirmScreen(
-            f"Discard batch {batch.id}?",
-            f"Forgets the paused proposals for {len(batch.paused)} note(s). Nothing was written "
-            "for them, and the notes stay in the Inbox to be proposed again."), done)
+        self.app.push_screen(
+            ConfirmScreen(
+                f"Discard batch {batch.id}?",
+                f"Forgets the paused proposals for {len(batch.paused)} note(s). Nothing was "
+                "written for them, and the notes stay in the Inbox to be proposed again.",
+            ),
+            done,
+        )
 
     def action_undo_last(self) -> None:
         if not self.history or not self.history.recent:
             self.notify("Nothing to undo.")
             return
         if self.app.applying():
-            self.notify("The Inbox page is applying a change; undo when it has finished.",
-                        severity="warning")
+            self.notify(
+                "The Inbox page is applying a change; undo when it has finished.",
+                severity="warning",
+            )
             return
         e = self.history.recent[0]
 
@@ -716,9 +865,13 @@ class HomeScreen(Screen):
                         self.notify(f"restored {entry['src']}")
                 self.load()
 
-        self.app.push_screen(ConfirmScreen(
-            "Undo the newest change?",
-            f"Moves {e['dst']} back to {e['src']} and restores its frontmatter."), done)
+        self.app.push_screen(
+            ConfirmScreen(
+                "Undo the newest change?",
+                f"Moves {e['dst']} back to {e['src']} and restores its frontmatter.",
+            ),
+            done,
+        )
 
 
 # ---- the app -----------------------------------------------------------------------
@@ -737,8 +890,13 @@ class LibrarianApp(App[Result | None]):
         Binding("q", "quit_app", "Quit"),
     ]
 
-    def __init__(self, ctx: Context, start: str = "home", batch: str | None = None,
-                 targets: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        ctx: Context,
+        start: str = "home",
+        batch: str | None = None,
+        targets: list[str] | None = None,
+    ) -> None:
         super().__init__()
         self.ctx = ctx
         self.first = start
@@ -750,10 +908,10 @@ class LibrarianApp(App[Result | None]):
 
     def on_mount(self) -> None:
         self.add_mode("home", lambda: HomeScreen(self.ctx))
-        self.add_mode("history", lambda: HistoryPage(self.ctx.vault, self.ctx.now,
-                                                    busy=self.applying))
-        self.add_mode("index", lambda: IndexPage(self.ctx.vault, self.ctx.open_index,
-                                                self.ctx.now))
+        self.add_mode(
+            "history", lambda: HistoryPage(self.ctx.vault, self.ctx.now, busy=self.applying)
+        )
+        self.add_mode("index", lambda: IndexPage(self.ctx.vault, self.ctx.open_index, self.ctx.now))
         self.add_mode("audit", lambda: AuditPage(self.ctx.vault, busy=self.applying))
         if self.first == "inbox":
             self.open_inbox(self.first_batch, self.first_targets)
@@ -794,8 +952,9 @@ class LibrarianApp(App[Result | None]):
             targets, here = self._targets(batch)
         else:
             here = set()
-        page = InboxScreen(self.ctx.vault, targets, batch, self.ctx.setup(), log=self.ctx.log,
-                           in_place=here)
+        page = InboxScreen(
+            self.ctx.vault, targets, batch, self.ctx.setup(), log=self.ctx.log, in_place=here
+        )
         self.inbox = page
         self.add_mode("inbox", lambda: page)
         return page
@@ -816,8 +975,9 @@ class LibrarianApp(App[Result | None]):
         if self.ctx.vault.inbox() or stats.paused_batches(self.ctx.vault):
             self._session(None, None).start(self)
 
-    def open_inbox(self, batch: str | None = None, targets: list[str] | None = None,
-                   focus: str | None = None) -> None:
+    def open_inbox(
+        self, batch: str | None = None, targets: list[str] | None = None, focus: str | None = None
+    ) -> None:
         page = self._session(batch, targets)
         if not page.items:
             self.notify("The Inbox is empty.")
@@ -857,8 +1017,11 @@ class LibrarianApp(App[Result | None]):
         marked = self.inbox.marked() if self.inbox else 0
         if marked and not self.quit_armed:
             self.quit_armed = True
-            self.notify(f"{marked} marked note(s) not submitted: ctrl+s in the Inbox to submit, "
-                        "or q again to quit without them (they stay paused).", severity="warning")
+            self.notify(
+                f"{marked} marked note(s) not submitted: ctrl+s in the Inbox to submit, "
+                "or q again to quit without them (they stay paused).",
+                severity="warning",
+            )
             return
         self.closing = True
         runners = self.retired + ([self.inbox.runner] if self.inbox else [])
@@ -896,18 +1059,24 @@ class FirstRunApp(App[None]):
         self.checks = checks
 
     def compose(self) -> ComposeResult:
-        yield Static(Text.assemble(
-            ("Welcome to vault-librarian\n\n", "bold"),
-            "No vault is configured yet. To start:\n\n",
-            ("1. ", "bold yellow"), "Point it at your vault, ideally a copy to begin with. Put\n",
-            "     LIBRARIAN_VAULT_ROOT=/path/to/your/vault\n",
-            "   in ~/.config/vault-librarian/.env (or a .env where you run it).\n",
-            "   Folders to keep private go in LIBRARIAN_PRIVATE_FOLDERS (comma-separated).\n",
-            ("2. ", "bold yellow"), "Run `vlib doctor` to check the vault, Ollama and your GPU.\n",
-            ("3. ", "bold yellow"), "No conventions doc yet? `vlib survey > draft.md` drafts one "
-            "from your vault.\n",
-            ("4. ", "bold yellow"), "Run `vlib` again.\n",
-        ), id="steps")
+        yield Static(
+            Text.assemble(
+                ("Welcome to vault-librarian\n\n", "bold"),
+                "No vault is configured yet. To start:\n\n",
+                ("1. ", "bold yellow"),
+                "Point it at your vault, ideally a copy to begin with. Put\n",
+                "     LIBRARIAN_VAULT_ROOT=/path/to/your/vault\n",
+                "   in ~/.config/vault-librarian/.env (or a .env where you run it).\n",
+                "   Folders to keep private go in LIBRARIAN_PRIVATE_FOLDERS (comma-separated).\n",
+                ("2. ", "bold yellow"),
+                "Run `vlib doctor` to check the vault, Ollama and your GPU.\n",
+                ("3. ", "bold yellow"),
+                "No conventions doc yet? `vlib survey > draft.md` drafts one from your vault.\n",
+                ("4. ", "bold yellow"),
+                "Run `vlib` again.\n",
+            ),
+            id="steps",
+        )
         yield Static(Text("doctor: checking…", style="dim"), id="checks")
         yield Footer()
 
@@ -923,7 +1092,10 @@ class FirstRunApp(App[None]):
             return
         out = Text("doctor now:\n", style="dim")
         for c in checks:
-            mark, style = ("ok  ", "green") if c.ok else (("FAIL", "red") if c.required
-                                                          else ("warn", "yellow"))
+            mark, style = (
+                ("ok  ", "green")
+                if c.ok
+                else (("FAIL", "red") if c.required else ("warn", "yellow"))
+            )
             out.append(f"[{mark}] ", style).append(f"{c.name}: {c.detail}\n")
         self.call_from_thread(self.query_one("#checks", Static).update, out)

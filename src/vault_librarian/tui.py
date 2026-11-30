@@ -52,13 +52,27 @@ from vault_librarian.triage import (
 from vault_librarian.vault import Vault
 
 State = Literal[
-    "new", "proposing", "ready", "needs-human", "working",
-    "applied", "rejected", "skipped", "parked", "kept", "failed",
+    "new",
+    "proposing",
+    "ready",
+    "needs-human",
+    "working",
+    "applied",
+    "rejected",
+    "skipped",
+    "parked",
+    "kept",
+    "failed",
 ]
 FINISHED = frozenset({"applied", "rejected", "skipped", "parked", "kept", "failed"})
 WAITING = frozenset({"ready", "needs-human"})  # paused at `approve`, waiting for the human
-STAGED = {"approve": ("✓", "bold green"), "reject": ("✗", "bold red"), "skip": ("–", "bold"),
-          "park": ("⏸", "bold cyan"), "keep": ("=", "bold green")}
+STAGED = {
+    "approve": ("✓", "bold green"),
+    "reject": ("✗", "bold red"),
+    "skip": ("–", "bold"),
+    "park": ("⏸", "bold cyan"),
+    "keep": ("=", "bold green"),
+}
 RERUNNABLE = frozenset({"ready", "needs-human", "rejected", "skipped", "failed"})  # not applied
 MARK = {
     "new": ("·", "dim"),
@@ -117,8 +131,12 @@ class RunnerReady(Message):
         self.error = error
 
 
-PAGES = (("1", "inbox", "Inbox"), ("2", "history", "History"), ("3", "index", "Index"),
-         ("4", "audit", "Audit"))
+PAGES = (
+    ("1", "inbox", "Inbox"),
+    ("2", "history", "History"),
+    ("3", "index", "Index"),
+    ("4", "audit", "Audit"),
+)
 
 
 def page_bar(current: str, detail: str = "") -> Text:
@@ -201,8 +219,11 @@ def folder_level(folders: tuple[str, ...] | list[str], typed: str) -> tuple[str,
         parent, part = exact[typed.rstrip("/").lower()], ""
     else:
         parent, _, part = typed.rpartition("/")
-    kids = [f for f in _children(folders, parent) if f.rsplit("/", 1)[-1].lower().startswith(
-        part.lower())]
+    kids = [
+        f
+        for f in _children(folders, parent)
+        if f.rsplit("/", 1)[-1].lower().startswith(part.lower())
+    ]
     return (parent + "/" if parent else "top level"), kids
 
 
@@ -210,7 +231,8 @@ def _children(folders, parent: str) -> list[str]:
     parent = parent.strip("/").lower()
     depth = parent.count("/") + 1 if parent else 0
     return [
-        f for f in folders
+        f
+        for f in folders
         if f.count("/") == depth and (not parent or f.lower().startswith(parent + "/"))
     ]
 
@@ -523,8 +545,9 @@ class InboxScreen(Screen):
     def _advance(self, graph, item: Item, answer: dict[str, Any] | None = None) -> Step:
         """Runs on the runner thread; the activity log is only ever written from there."""
         keep = item.path.rsplit("/", 1)[0] if item.in_place else None
-        return advance(graph, self.batch, item.path, answer, log=self.log_activity,
-                       keep_folder=keep)
+        return advance(
+            graph, self.batch, item.path, answer, log=self.log_activity, keep_folder=keep
+        )
 
     def _submit(self, item: Item, priority: int, fn) -> None:
         item.future = self.runner.submit(priority, fn)
@@ -689,8 +712,9 @@ class InboxScreen(Screen):
         if item.state not in WAITING or (action == "approve" and not can_approve(item.pending)):
             return
         if action == "keep" and not item.in_place:
-            self.notify("Keep as is is for notes made in place; an Inbox note is filed, skipped "
-                        "or parked.")
+            self.notify(
+                "Keep as is is for notes made in place; an Inbox note is filed, skipped or parked."
+            )
             return
         item.staged = None if item.staged == action else action
         self.app.quit_armed = False
@@ -714,8 +738,11 @@ class InboxScreen(Screen):
             body.append(f"{folder}/\n", "bold")
             for w in dict.fromkeys(warnings):
                 body.append(f"    ! {w}\n", "yellow")
-        body.append("\nThe folders are created with the notes; undo removes them again if they are "
-                    "empty. No: nothing is sent, and your marks stay.", "dim")
+        body.append(
+            "\nThe folders are created with the notes; undo removes them again if they are "
+            "empty. No: nothing is sent, and your marks stay.",
+            "dim",
+        )
 
         def done(yes: bool | None) -> None:
             if yes:

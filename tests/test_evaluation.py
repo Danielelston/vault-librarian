@@ -355,8 +355,14 @@ def test_eval_saves_under_the_vault_by_default(tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    draft = ProposalDraft(dest_folder="Projects/alpha/Design", type="design", project="alpha",
-                          status="draft", rationale="r", confidence=0.9)
+    draft = ProposalDraft(
+        dest_folder="Projects/alpha/Design",
+        type="design",
+        project="alpha",
+        status="draft",
+        rationale="r",
+        confidence=0.9,
+    )
     model = FakeModel(investigate=[AIMessage(content="ready")] * 20, decide=[draft] * 20)
     monkeypatch.setattr(config, "make_model", lambda settings, provider=None: model)
     r = CliRunner().invoke(app, ["eval", "--sample", "2", "--no-neighbours"])
