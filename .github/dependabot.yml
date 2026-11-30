@@ -31,5 +31,10 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      # 1.1.0 downgrades pytest 9 to 8 and no longer finds the stored UI snapshots (#17). Later
+      # releases are still proposed and tested.
+      - dependency-name: pytest-textual-snapshot
+        versions: ["1.1.0"]
     commit-message:
       prefix: deps
