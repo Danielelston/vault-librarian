@@ -80,20 +80,61 @@ uses a sign-in route OpenAI's terms do not allow, so it is parked. Read
 
 ## Quick start
 
+**1. Install.** Clone the repo and install the command. `uv tool install -e .` puts `librarian` and its
+short alias `vlib` on your PATH, and `-e` keeps them tracking this checkout, so a `git pull` updates them.
+
 ```bash
-uv sync
-cp .env.example .env                 # then set LIBRARIAN_VAULT_ROOT, ideally to a COPY of your vault
-uv run librarian doctor              # checks the vault, conventions doc, Ollama, and suggests a model for your GPU
-ollama pull qwen3:8b && ollama pull nomic-embed-text
-uv run librarian survey > draft.md   # no conventions doc yet? draft one from your vault (see below)
-uv run librarian propose             # dry run: proposals for the Inbox, nothing written
-uv run librarian                     # the terminal UI: home screen, then 1 for the Inbox
-uv run librarian triage              # the same at a line prompt (scriptable)
-uv run librarian undo                # reverse the last change
+git clone https://github.com/Danielelston/vault-librarian.git
+cd vault-librarian
+uv tool install -e .
 ```
 
-To run it from any directory, install it as a tool: `uv tool install -e .` puts `librarian` and the
-short alias `vlib` on your PATH (`-e` keeps it tracking this checkout).
+**2. Pull the models.** One chat model and one embedding model. `qwen3:8b` fits a 12 GB GPU; `vlib doctor`
+in step 4 says whether a bigger one would fit yours.
+
+```bash
+ollama pull qwen3:8b
+ollama pull nomic-embed-text
+```
+
+**3. Try it on the example vault (optional).** [`examples/vault/`](examples/vault) is an invented vault with
+notes waiting in its Inbox. Work on a copy; nothing you do there touches your own notes.
+
+```bash
+cp -r examples/vault /tmp/example-vault
+LIBRARIAN_VAULT_ROOT=/tmp/example-vault LIBRARIAN_PRIVATE_FOLDERS=Private vlib
+```
+
+**4. Point it at your vault.** Settings go in `~/.config/vault-librarian/.env`, so they apply wherever you
+run it. Start with a **copy** of your vault until you trust it. List any folder that must never be read in
+`LIBRARIAN_PRIVATE_FOLDERS`. Then check the setup:
+
+```bash
+mkdir -p ~/.config/vault-librarian
+cp .env.example ~/.config/vault-librarian/.env   # then set LIBRARIAN_VAULT_ROOT (and private folders)
+vlib doctor      # vault, conventions doc, private folders, GPU, Ollama and models: fix anything marked FAIL
+```
+
+**5. Write your conventions doc.** The agent files by the rules in your vault's
+`Resources/Vault/Vault conventions.md`: what each folder holds and which `type` values you use. If you
+don't have one, draft it from your vault, edit the draft, and save it there (see
+[Other layouts](#other-layouts) for what to put in it):
+
+```bash
+vlib survey > draft.md   # reads your folders, types and tags; writes nothing to the vault
+```
+
+**6. See proposals, then file.** `propose` is a dry run. The terminal UI asks before every change, and
+every change can be undone.
+
+```bash
+vlib propose     # what it would do with each Inbox note; nothing is written
+vlib             # the terminal UI: the home screen, then 1 for the Inbox
+vlib undo        # reverse the last change (the UI's History page does the same)
+```
+
+`vlib triage` does the same as the Inbox page at a line prompt, for scripts. Working on the code instead?
+`uv sync` and `uv run librarian ...` run it from the checkout without installing it.
 
 All commands:
 
