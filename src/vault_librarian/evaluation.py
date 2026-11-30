@@ -17,6 +17,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from vault_librarian.graph import State, build_graph, run_note
 from vault_librarian.schemas import FOLDER_DEPTH
 from vault_librarian.vault import INBOX, Note, Vault
+from vault_librarian.writer import write_state
 
 # Filing there is by age or status, not by topic, so it is not a fair label.
 SKIP_TOP_LEVEL = frozenset({INBOX, "Archive"})
@@ -121,14 +122,13 @@ def frozen_cases(
     picked, population = build_cases(vault, sample=sample, seed=seed, min_chars=min_chars)
     path = sample_path(store, seed=seed, sample=sample)
     if resample or not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "seed": seed,
             "sample": sample,
             "created": time.strftime("%Y-%m-%d"),
             "paths": [c.path for c in picked],
         }
-        path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+        write_state(path, json.dumps(payload, indent=2, ensure_ascii=False))
         return picked, population, []
     saved = json.loads(path.read_text())["paths"]
     by_path = {c.path: c for c in population}
@@ -380,10 +380,9 @@ def _critic_lines(c: dict | None) -> list[str]:
 
 
 def save(out_dir: Path, meta: dict, summary: dict, results: list[Result]) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     tag = str(meta["model"]).replace(":", "-").replace("/", "-") + f"-{meta.get('arch', 'v1')}"
     path = out_dir / f"{stamp}-{tag}-seed{meta['seed']}.json"
     payload = {"meta": meta, "summary": summary, "results": [asdict(r) for r in results]}
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+    write_state(path, json.dumps(payload, indent=2, ensure_ascii=False))
     return path

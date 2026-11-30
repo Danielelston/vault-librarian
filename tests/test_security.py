@@ -536,3 +536,89 @@ def test_inherited_destination_acl_is_refused(vault):
     assert (vault.root / entry["recovery"]).read_bytes() == original
     assert undo(vault, last=1)[0][1] is None
     assert (vault.root / "Inbox/Test.md").read_bytes() == original
+
+
+@pytest.mark.parametrize("asked", ["areas/restricted/Test.md", "AREAS/Restricted/Test.md"])
+def test_exclusions_ignore_case(vault, asked):
+    """Case-insensitive filesystems open `areas/…` as `Areas/…`; the policy must match it too."""
+    p = vault.root / "Areas/Restricted/Test.md"
+    p.parent.mkdir(parents=True)
+    p.write_text("# Synthetic\n")
+    v = Vault(vault.root, ("Areas/Restricted", "Private"))
+    assert v.is_excluded(vault.root / asked)
+    assert v.is_excluded(vault.root / "private/Test.md")
+    assert v.is_excluded(vault.root / "Nested/PRIVATE/Test.md")
+    assert not v.is_excluded(vault.root / "Areas/Public/Test.md")
+
+
+def test_exclusions_ignore_unicode_normalization(vault):
+    decomposed = "Café"
+    v = Vault(vault.root, ("Café",))
+    assert v.is_excluded(vault.root / decomposed / "Test.md")
+
+
+def test_selinux_label_is_not_an_access_xattr(monkeypatch):
+    monkeypatch.setattr(os, "listxattr", lambda fd: ["security.selinux"], raising=False)
+    assert writer._access_xattrs(0) == []
+    monkeypatch.setattr(
+        os, "listxattr", lambda fd: ["security.selinux", "system.posix_acl_access"], raising=False
+    )
+    assert writer._access_xattrs(0) == ["system.posix_acl_access"]
+
+
+def test_apply_works_without_listxattr(vault, monkeypatch):
+    """Platforms without os.listxattr (macOS) must not crash every apply."""
+    monkeypatch.delattr(os, "listxattr", raising=False)
+    apply(vault)
+    assert (vault.root / "Filed/Test.md").read_text().startswith("---\ntype: idea\n")
+
+
+def test_parked_and_send_logs_refuse_symlinks_and_stay_private(vault, tmp_path):
+    from datetime import datetime
+
+    from vault_librarian import intake
+    from vault_librarian.privacy import SendLog
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched\n")
+    state = vault.root / ".librarian"
+    state.mkdir()
+    (state / intake.PARKED).symlink_to(outside)
+    with pytest.raises((OSError, VaultPathError)):
+        intake.park(vault, "Inbox/Test.md", datetime.now())
+    sent = tmp_path / "sent"
+    sent.mkdir()
+    (sent / "run.txt").symlink_to(outside)
+    with pytest.raises(OSError):
+        SendLog(sent / "run.txt")
+    assert outside.read_text() == "untouched\n"
+
+    (state / intake.PARKED).unlink()
+    old = os.umask(0o022)
+    try:
+        intake.park(vault, "Inbox/Test.md", datetime.now())
+        log = SendLog(tmp_path / "fresh" / "run.txt")
+        log.write("tool read_note: Inbox/Test.md")
+    finally:
+        os.umask(old)
+    assert S_IMODE((state / intake.PARKED).stat().st_mode) == 0o600
+    assert S_IMODE(log.path.stat().st_mode) == 0o600
+    assert S_IMODE(log.path.parent.stat().st_mode) == 0o700
+    assert "Inbox/Test.md" in intake.parked(vault, datetime.now())
+
+
+def test_eval_results_refuse_symlinks_and_stay_private(vault, tmp_path):
+    from vault_librarian.evaluation import save
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    eval_dir = vault.root / ".librarian" / "eval"
+    eval_dir.parent.mkdir()
+    eval_dir.symlink_to(outside)
+    meta = {"model": "fake", "seed": 1}
+    with pytest.raises(OSError):
+        save(eval_dir, meta, {}, [])
+    assert not any(outside.iterdir())
+    eval_dir.unlink()
+    path = save(eval_dir, meta, {}, [])
+    assert S_IMODE(path.stat().st_mode) == 0o600

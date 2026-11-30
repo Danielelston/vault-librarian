@@ -4,6 +4,7 @@ Nothing in this module writes to disk; the single write path is `writer.py`.
 """
 
 import os
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -68,6 +69,10 @@ class Note:
         }
 
 
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _s(value: Any) -> str | None:
     return None if value is None else str(value)
 
@@ -76,6 +81,12 @@ class Vault:
     def __init__(self, root: Path, excludes: tuple[str, ...] = ()) -> None:
         self.root = Path(root).expanduser().resolve()
         self.excludes = frozenset(validate_exclusion(e) for e in (*DEFAULT_EXCLUDES, *excludes))
+        # Matched case- and normalization-insensitively: on case-insensitive filesystems (macOS by
+        # default) `private/x.md` opens `Private/x.md`, so an exact match would let it through.
+        self._bare = frozenset(_fold(e) for e in self.excludes if "/" not in e)
+        self._trees = frozenset(
+            tuple(_fold(p) for p in e.split("/")) for e in self.excludes if "/" in e
+        )
         self._held_out: set[str] = set()  # rel paths hidden from every read (used by the eval)
 
     # ---- path safety -------------------------------------------------
@@ -101,10 +112,9 @@ class Vault:
             for candidate in (path.absolute(), path.resolve()):
                 if not candidate.is_relative_to(self.root):
                     return True
-                rel = candidate.relative_to(self.root)
-                if any(
-                    (e in rel.parts if "/" not in e else rel == Path(e) or Path(e) in rel.parents)
-                    for e in self.excludes
+                parts = tuple(_fold(p) for p in candidate.relative_to(self.root).parts)
+                if any(name in parts for name in self._bare) or any(
+                    parts[: len(tree)] == tree for tree in self._trees
                 ):
                     return True
         except (OSError, RuntimeError):

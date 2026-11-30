@@ -11,6 +11,7 @@ from pathlib import Path
 
 from vault_librarian.config import Settings
 from vault_librarian.vault import CONVENTION_FILES, Vault, VaultPathError
+from vault_librarian.writer import append_state, prepare_state_file
 
 SEND_LOG_DIR = Path(".librarian/sent")  # in the working directory, never in the vault
 
@@ -25,11 +26,10 @@ class SendLog:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.reads: set[str] = set()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        prepare_state_file(path)  # private (0600 in a 0700 folder); links are refused
 
     def write(self, line: str) -> None:
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        append_state(self.path, line)
 
     def read(self, note_path: str) -> None:
         """`on_read` hook for the tools: a note body the model asked for."""

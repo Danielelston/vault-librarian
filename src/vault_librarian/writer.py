@@ -357,6 +357,41 @@ def prepare_state_file(path: Path) -> None:
             os.close(file_fd)
 
 
+# A mandatory-access-control label, present on every file under SELinux and inherited from the
+# directory like any new file's; it grants no discretionary access, so it is not refused.
+_IGNORED_XATTRS = frozenset({"security.selinux"})
+
+
+def _access_xattrs(fd: int) -> list[str]:
+    """Extended attributes (including POSIX ACLs) that could change who can access a file.
+
+    `os.listxattr` exists only on Linux; elsewhere ACLs cannot be inspected from the standard
+    library and this returns nothing (documented in the README)."""
+    if not hasattr(os, "listxattr"):
+        return []
+    return [name for name in os.listxattr(fd) if name not in _IGNORED_XATTRS]
+
+
+def append_state(path: Path, line: str) -> None:
+    """Append one line to a private state file without following links or widening its mode."""
+    prepare_state_file(path)
+    with _parent(path) as fd:
+        file_fd = os.open(path.name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(file_fd, "a", encoding="utf-8") as fh:
+            fh.write(line if line.endswith("\n") else line + "\n")
+
+
+def write_state(path: Path, text: str) -> None:
+    """Replace a private state file (under `.librarian/`) without following links."""
+    _mkdir(path.parent, parents=True)
+    with _parent(path) as fd:
+        try:
+            os.unlink(path.name, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+    _write_new(path, text)
+
+
 def _read(path: Path) -> str:
     return _read_bytes(path).decode("utf-8")
 
@@ -381,7 +416,7 @@ def _write_new(path: Path, text: str | bytes, mode: int = 0o600) -> None:
                 fh.flush()
                 os.fchown(fh.fileno(), -1, os.getgid())
                 os.fchmod(fh.fileno(), mode)
-                if os.listxattr(fh.fileno()):
+                if _access_xattrs(fh.fileno()):
                     raise ApplyError("destination adds ACLs or extended attributes; edit by hand")
                 os.fsync(fh.fileno())
             os.link(name, path.name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
@@ -443,7 +478,7 @@ def _note_mode(path: Path) -> int:
             if (
                 info.st_uid != os.getuid()
                 or info.st_gid != os.getgid()
-                or os.listxattr(note_fd)
+                or _access_xattrs(note_fd)
                 or info.st_mode & 0o7000
             ):
                 raise ApplyError(

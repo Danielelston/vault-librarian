@@ -258,16 +258,21 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
   contain the original text and permission mode; older undo records remain supported.
 - A bare exclusion such as `Restricted` matches a folder name anywhere. `Areas/Restricted` excludes
   that subtree relative to the vault root while leaving `Areas/Public` accessible. Use slash-separated
-  relative paths without leading/trailing slashes, empty components, `.` or `..`. Custom exclusions
+  relative paths without leading/trailing slashes, empty components, `.` or `..`. Matching ignores
+  case and Unicode normalization, because case-insensitive filesystems (macOS by default) open
+  `private/` as `Private/`; excluding `Work` therefore also excludes `work`. Custom exclusions
   always add to the mandatory defaults, for local and cloud models alike. Forbidden conventions
   documents cause an error; they are never sent to the model.
 - Adding an exclusion filters current reads and search results; it does **not** securely erase old
   checkpoints, logs, SQLite pages, retained versions or backups. Those can contain previously read
   text. Protect `.librarian/` and any copies as carefully as the notes themselves.
 - Apply and undo preserve ordinary permission bits, including `0600`, and keep writer state, indexes,
-  checkpoints, ledgers and activity logs private.
+  checkpoints, ledgers, activity and parked logs, eval results and cloud send logs private, and refuse
+  symlinks in their place.
   Notes with ACLs, extended attributes, special mode bits, or a different owner/group are refused for
   manual handling. Destination ACLs or extended attributes inherited by a new file also cause refusal.
+  An SELinux label is not treated as an access attribute. Python can only list extended attributes
+  on Linux, so on macOS ACLs are not checked.
   Timestamps and other filesystem metadata are not preserved.
 - The writer syncs the log, note data and affected directories and retains recoverable originals.
   This assumes a local POSIX filesystem honoring `fsync`, rename and hard links on one filesystem.

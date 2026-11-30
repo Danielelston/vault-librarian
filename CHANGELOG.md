@@ -30,6 +30,10 @@ they must do when they upgrade. Add to **Unreleased** as changes merge; a releas
 - Refuse CRLF/mixed-ending notes before changes, recover earlier undo history after a torn final
   record, and report complete/middle corruption with a repair route.
 - Restore ledger state after resumed undo and refuse ACLs inherited at a destination.
+- Match exclusions case- and Unicode-normalization-insensitively, so `private/x.md` cannot reach
+  `Private/x.md` on a case-insensitive filesystem.
+- Keep the parked log, eval results and cloud send logs private and refuse symlinks in their place.
+- Apply no longer refuses every note on SELinux systems, or crashes on macOS, when checking ACLs.
 - Make type-checker environment discovery explicit without expanding the error baseline.
 
 ## [0.1.0] - unreleased

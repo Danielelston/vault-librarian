@@ -16,7 +16,7 @@ from typing import Any, Literal
 from vault_librarian.ledger import Ledger, body_sha
 from vault_librarian.schemas import ProposalDraft, VaultFacts, validate_draft
 from vault_librarian.vault import Vault
-from vault_librarian.writer import STATE_DIR, as_tags
+from vault_librarian.writer import STATE_DIR, append_state, as_tags
 
 Intake = Literal["strict", "hydrated"]
 PARKED = "parked.jsonl"
@@ -78,10 +78,7 @@ def _now() -> str:
 
 
 def _append(vault: Vault, record: dict[str, Any]) -> None:
-    path = _log(vault)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    append_state(vault.state_file(PARKED), json.dumps(record, ensure_ascii=False))
 
 
 def records(vault: Vault) -> list[dict[str, Any]]:
