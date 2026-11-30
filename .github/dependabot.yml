@@ -1,5 +1,6 @@
 # Weekly update pull requests, grouped so there is one per ecosystem. CI tests each one, including
-# the dependency-range jobs, before it can merge.
+# the dependency-range jobs, before it can merge. A release is only proposed once it is a week old:
+# compromised releases are usually found and pulled within days.
 version: 2
 updates:
   # The actions in .github/workflows, pinned to commit SHAs: Dependabot moves the SHA and the
@@ -9,6 +10,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -23,6 +26,8 @@ updates:
       interval: weekly
       day: monday
     versioning-strategy: lockfile-only
+    cooldown:
+      default-days: 7
     groups:
       python:
         patterns: ["*"]
