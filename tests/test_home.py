@@ -117,7 +117,7 @@ def test_one_resumes_the_newest_paused_batch_without_the_model(vault):
         assert "20261127-090000" in text(app, "#inbox-line")
         await pilot.press("1")
         await until(pilot, lambda: isinstance(app.screen, InboxScreen))
-        assert app.inbox.batch == "20261127-090000"
+        assert app.inbox.batch_id == "20261127-090000"
         item = next(it for it in app.inbox.items if it.path == NOTE)
         await until(pilot, lambda: item.state == "ready")
 

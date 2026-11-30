@@ -822,7 +822,11 @@ class HomeScreen(Screen):
         batch = next(
             b for b in self.batches if b.id == options.get_option_at_index(options.highlighted).id
         )
-        if self.app.inbox is not None and self.app.inbox.batch == batch.id and self.app.inbox.shown:
+        if (
+            self.app.inbox is not None
+            and self.app.inbox.batch_id == batch.id
+            and self.app.inbox.shown
+        ):
             self.notify("That batch is open in the Inbox page.", severity="warning")
             return
 
@@ -943,8 +947,8 @@ class LibrarianApp(App[Result | None]):
 
     def _session(self, batch: str | None, targets: list[str] | None) -> InboxScreen:
         """The Inbox page for `batch` (default: the newest paused batch, else a new one)."""
-        batch = batch or (self.inbox.batch if self.inbox else self._default_batch())
-        if self.inbox is not None and self.inbox.batch == batch and targets is None:
+        batch = batch or (self.inbox.batch_id if self.inbox else self._default_batch())
+        if self.inbox is not None and self.inbox.batch_id == batch and targets is None:
             return self.inbox
         self.forget_inbox()
         self.ctx.log.track_inbox(self.ctx.vault, [n.path for n in self.ctx.vault.inbox()])
@@ -961,7 +965,7 @@ class LibrarianApp(App[Result | None]):
 
     def forget_inbox(self, batch: str | None = None) -> None:
         """Drop the current Inbox session (if `batch` is given, only if it is that batch)."""
-        if self.inbox is None or (batch is not None and self.inbox.batch != batch):
+        if self.inbox is None or (batch is not None and self.inbox.batch_id != batch):
             return
         old, self.inbox = self.inbox, None
         if self.current_mode == "inbox":

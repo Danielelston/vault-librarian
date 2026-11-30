@@ -21,7 +21,13 @@ User-facing docs: `README.md`.
   `uv.lock`).
 
 ## Commands
-`uv sync` · `uv run pytest` · `uv run ruff check` · `uv run ruff format` · `uv run librarian --help`
+`uv sync` · `uv run pytest` · `uv run ruff check` · `uv run ruff format` · `uv run basedpyright` ·
+`uv run librarian --help`
+
+## Types
+`basedpyright` (standard mode) runs in CI. Errors that existed when it was added are recorded in
+`.basedpyright/baseline.json`; new code must add none. After fixing baselined errors, shrink the baseline
+with `uv run basedpyright --writebaseline`. Never grow it to get a change through.
 
 ## Python
 3.13 via uv. Check langgraph/langchain wheels before moving to a newer Python.

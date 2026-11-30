@@ -377,3 +377,17 @@ def test_an_applied_note_cannot_be_rerun(vault):
 
     drive(app, approve_then_rerun)
     assert model.decider.calls == 1
+
+
+def test_the_inbox_page_can_recompose(vault):
+    # Its batch id was once stored as `self.batch`, hiding Textual's Widget.batch(), which
+    # recompose() calls: "'str' object is not callable". Found by the type checker.
+    app = make_app(vault, fake(GOOD))
+
+    async def recompose(pilot):
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+        await app.screen.recompose()
+        await pilot.pause(0.1)
+        assert app.inbox.batch_id == "b1"
+
+    drive(app, recompose)

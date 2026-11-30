@@ -41,6 +41,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - run: uv run basedpyright  # type errors; existing ones are in .basedpyright/baseline.json
       - run: uv run pytest -q
       - name: Keep the snapshot report when a UI snapshot test fails
         if: failure()
