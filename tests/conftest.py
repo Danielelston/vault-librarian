@@ -8,6 +8,11 @@ import socket
 
 import pytest
 
+if os.environ.get("VL_DEBUG_STATE"):  # TEMPORARY: macOS state-file diagnostics (PR #22)
+    import _debug_state
+
+    _debug_state.install()
+
 _real_connect = socket.socket.connect
 
 

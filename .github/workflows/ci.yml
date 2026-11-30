@@ -65,7 +65,13 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run pytest -q
+      # TEMPORARY (PR #22): diagnostics for the home-screen state-file failure on macOS.
+      - name: Home tests with state-file diagnostics
+        continue-on-error: true
+        env:
+          VL_DEBUG_STATE: "1"
+        run: uv run pytest -q -rs -p no:cacheprovider tests/test_home.py
+      - run: uv run pytest -q -rs
       - name: Keep the snapshot report when a UI snapshot test fails
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
