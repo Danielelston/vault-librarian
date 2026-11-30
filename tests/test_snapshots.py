@@ -95,6 +95,8 @@ def test_inbox(vault, snap_compare):
 
 
 async def edit_form(pilot):
+    from textual.widgets import Input
+
     from vault_librarian.tui import EditScreen
 
     app = pilot.app
@@ -105,6 +107,8 @@ async def edit_form(pilot):
     await until(pilot, lambda: app.inbox.items[index].state in ("ready", "needs-human"))
     await pilot.press("e")
     await until(pilot, lambda: isinstance(app.screen, EditScreen))
+    for field in app.screen.query(Input):  # a blinking cursor is drawn or not by timing
+        field.cursor_blink = False
     await pilot.pause(0.5)
 
 
