@@ -126,7 +126,12 @@ def test_approve_writes_exactly_what_the_cli_writes(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
 
     assert snapshot(tui_vault) == snapshot(cli_vault)
-    volatile = ("id", "time")
+    for v in (tui_vault, cli_vault):
+        for entry in UndoLog.for_vault(v).applied():
+            assert (v.root / entry["recovery"]).read_bytes() == entry["original_text"].encode(
+                "utf-8"
+            )
+    volatile = ("id", "time", "recovery")
     entries = [
         [{k: v for k, v in e.items() if k not in volatile} for e in UndoLog.for_vault(v).applied()]
         for v in (tui_vault, cli_vault)

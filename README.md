@@ -164,9 +164,9 @@ private folders, in the user file so they apply wherever you run the tool. `.env
 | Variable | Default | Meaning |
 |---|---|---|
 | `LIBRARIAN_VAULT_ROOT` | *(required)* | Path to the vault. Use a copy while you try it out. |
-| `LIBRARIAN_PRIVATE_FOLDERS` | *(none)* | Comma-separated folders that are never read, indexed or sent anywhere, e.g. one shared with other people. |
+| `LIBRARIAN_PRIVATE_FOLDERS` | *(none)* | Comma-separated folder names or vault-relative subtrees that are never read, indexed or sent anywhere. |
 | `LIBRARIAN_INTAKE` | `strict` | Notes made outside the Inbox: `strict` reviews every one; `hydrated` lets one through when its frontmatter and folder already pass the checks |
-| `LIBRARIAN_EXCLUDES` | `.obsidian,.trash,Attachments,.librarian` | Folders the agent ignores. Private folders are always added. |
+| `LIBRARIAN_EXCLUDES` | `.obsidian,.trash,Attachments,.librarian` | Additional folders the agent ignores. Mandatory defaults and private folders are always added. |
 | `LIBRARIAN_PROVIDER` | `ollama` | Keep `ollama` for sensitive vaults: nothing leaves the machine. |
 | `LIBRARIAN_OLLAMA_MODEL` | `qwen3:8b` | Chat model. Pull it first with `ollama pull <name>`. |
 | `LIBRARIAN_OLLAMA_NUM_CTX` | `16384` | Context window. Lower it if `ollama ps` shows CPU offload. |
@@ -238,21 +238,71 @@ The `type` and `status` rows of the conventions table are parsed, so keep their 
 
 ## Safety
 
-- Nothing is written without your approval. `propose`, `eval` and `survey` never write. Audit's fixes
+- Note files change only with your approval. `propose` and `eval` can write local state
+  (indexes, samples and results); `survey` prints to standard output. Audit's fixes
   and History's undos each ask first, listing what changes.
 - Only the `type`, `project`, `area`, `status` and `tags` frontmatter lines change, and only when needed.
   The note body is copied byte for byte. The one addition is an optional `## Related` link list at the
-  end, which undo removes exactly.
+  end, which undo removes exactly. Carriage-return line endings (CRLF or mixed endings) are
+  refused before mutation. Convert those files yourself if you want the librarian to edit them.
 - Before writing, the apply step re-checks that the note is unchanged since the proposal and that the
-  destination is free. A folder is created only after you confirm it by name, and undo removes it again.
+  destination is free. Writers are serialized across processes. Original inodes are retained before
+  publication, so concurrent saves remain recoverable. A folder is created only after you confirm it
+  by name, and undo removes it again when empty. Apply and undo refuse symlinked mutation paths.
 - `.obsidian/`, `.trash/`, `Attachments/`, the tool's own `.librarian/` folder and your private folders are
   never read.
 - State lives in `<vault>/.librarian/`, hidden from Obsidian and from the agent: `undo.jsonl`
   (append-only), `checkpoints.sqlite`, `index.sqlite`, `ledger.sqlite` (notes it filed or checked),
   `parked.jsonl` (parked notes and when each comes back), the activity logs (`decisions.jsonl`,
-  `inbox.jsonl`) and `eval/` results.
+  `inbox.jsonl`), `eval/` results, and retained note versions in `recovery/`. New undo entries also
+  contain the original text and permission mode; older undo records remain supported.
+- A bare exclusion such as `Restricted` matches a folder name anywhere. `Areas/Restricted` excludes
+  that subtree relative to the vault root while leaving `Areas/Public` accessible. Use slash-separated
+  relative paths without leading/trailing slashes, empty components, `.` or `..`. Matching ignores
+  case and Unicode normalization, because case-insensitive filesystems (macOS by default) open
+  `private/` as `Private/`; excluding `Work` therefore also excludes `work`. Custom exclusions
+  always add to the mandatory defaults, for local and cloud models alike. Forbidden conventions
+  documents cause an error; they are never sent to the model.
+- Adding an exclusion filters current reads and search results; it does **not** securely erase old
+  checkpoints, logs, SQLite pages, retained versions or backups. Those can contain previously read
+  text. Protect `.librarian/` and any copies as carefully as the notes themselves.
+- Apply and undo preserve ordinary permission bits, including `0600`, and keep writer state, indexes,
+  checkpoints, ledgers, activity and parked logs, eval results and cloud send logs private, and refuse
+  symlinks in their place.
+  Notes with ACLs, extended attributes, special mode bits, or a different owner/group are refused for
+  manual handling. Destination ACLs or extended attributes inherited by a new file also cause refusal.
+  An SELinux label is not treated as an access attribute. Python can only list extended attributes
+  on Linux, so on macOS ACLs are not checked.
+  Timestamps and other filesystem metadata are not preserved.
+- The writer syncs the log, note data and affected directories and retains recoverable originals.
+  This assumes a local POSIX filesystem honoring `fsync`, rename and hard links on one filesystem.
+  Network filesystems and sync services may provide different guarantees. Tests inject process-level
+  I/O failures; actual power-loss durability has not been certified.
+- For recovery after an interruption or a changed privacy rule, see the instructions below.
+  Report vulnerabilities using [SECURITY.md](https://github.com/Danielelston/vault-librarian/blob/main/SECURITY.md).
 - **Start on a copy of your vault.** Run `LIBRARIAN_VAULT_ROOT=/path/to/copy librarian triage` until you
   trust it.
+
+### Recovering interrupted changes
+
+First stop the librarian and pause editors and sync tools. Copy the vault **including `.librarian/`**
+before attempting repair. Ordinary `librarian undo --last N` resumes interrupted changes when paths
+and note versions remain safe. It refuses paths that now escape the vault, contain symlinks, or are
+private under the current settings; the outstanding undo record remains available.
+
+`undo.jsonl` records the source, destination, and (for new changes) a `recovery` path. Recovery-only
+records identify versions captured during undo. Retained originals remain in `.librarian/recovery/`
+even after success, because an editor with an open file descriptor can save to them later. Inspect
+those copies for later edits and restore them manually to an allowed location if needed. Do not
+remove recovery copies while an editor might still have an original file open. Recovery storage grows
+with changes; back it up and prune only after you have reconciled versions and no longer need them.
+
+An incomplete final undo-log append produces a warning while earlier history stays available. Before
+the next append, its exact bytes are preserved in `undo-torn-*.json`. Corruption in a complete or middle
+record stops recovery with a line number. Keep the original log and repair a separate copy by comparing
+it with your backup and retained versions; never delete an outstanding apply record to silence an error.
+Unknown record kinds are retained and ignored by this version. A newer apply record with an unsupported
+shape requires a compatible librarian version.
 
 ## Using it
 

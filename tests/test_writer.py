@@ -243,7 +243,7 @@ def test_undo_refuses_when_the_original_path_is_taken(vault):
 def test_crash_after_logging_is_recoverable(vault, monkeypatch):
     before = snapshot(vault)
 
-    def boom(path, text):
+    def boom(path, text, mode=0o600):
         raise OSError("disk full")
 
     monkeypatch.setattr(writer, "_write_new", boom)
@@ -257,18 +257,17 @@ def test_crash_after_logging_is_recoverable(vault, monkeypatch):
 
 def test_crash_between_copy_and_remove_is_recoverable(vault, monkeypatch):
     before = snapshot(vault)
-    real_unlink = Path.unlink
+    real_write = writer._write_new
 
-    def no_unlink(self, *a, **kw):
-        if self.name == "loose idea.md":
-            raise OSError("killed")
-        return real_unlink(self, *a, **kw)
+    def interrupted(path, text, mode=0o600):
+        if path.name == "loose idea.md":
+            raise OSError("killed before publication")
+        return real_write(path, text, mode)
 
-    monkeypatch.setattr(Path, "unlink", no_unlink)
+    monkeypatch.setattr(writer, "_write_new", interrupted)
     with pytest.raises(OSError):
         apply(vault, "Inbox/loose idea.md", "Resources/Vault", {"type": "idea"})
     monkeypatch.undo()
-    assert (vault.root / "Resources/Vault/loose idea.md").exists()  # both copies exist
     assert undo(vault, last=1)[0][1] is None
     assert snapshot(vault) == before
 
@@ -355,14 +354,14 @@ def test_undo_refuses_if_the_appended_links_were_edited(vault):
 
 def test_crash_between_copy_and_remove_with_links_is_recoverable(vault, monkeypatch):
     before = snapshot(vault)
-    real_unlink = Path.unlink
+    real_write = writer._write_new
 
-    def no_unlink(self, *a, **kw):
-        if self.name == "loose idea.md":
-            raise OSError("killed")
-        return real_unlink(self, *a, **kw)
+    def interrupted(path, text, mode=0o600):
+        if path.name == "loose idea.md":
+            raise OSError("killed before publication")
+        return real_write(path, text, mode)
 
-    monkeypatch.setattr(Path, "unlink", no_unlink)
+    monkeypatch.setattr(writer, "_write_new", interrupted)
     with pytest.raises(OSError):
         apply_links(vault, "Inbox/loose idea.md", "Resources/Vault", ["Vault conventions"])
     monkeypatch.undo()

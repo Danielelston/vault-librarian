@@ -95,6 +95,8 @@ class VaultFacts:
 
 
 def _subdirs(vault: Vault, top: str) -> list[str]:
+    if vault.is_excluded(vault.root / top):
+        return []
     base = vault.root / top
     if not base.is_dir():
         return []
@@ -108,7 +110,7 @@ def vault_folders(vault: Vault) -> list[str]:
 
 def _folders(vault: Vault, depth: int = FOLDER_DEPTH) -> list[str]:
     out: list[str] = []
-    for p in sorted(vault.root.rglob("*")):
+    for p in sorted(vault.iter_dirs()):
         if not p.is_dir() or vault.is_excluded(p):
             continue
         rel = vault.rel(p)

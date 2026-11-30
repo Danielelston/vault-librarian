@@ -19,7 +19,7 @@ from vault_librarian.vault import Vault
 
 if TYPE_CHECKING:
     from vault_librarian.activity import ActivityLog
-from vault_librarian.writer import STATE_DIR, merge_tags
+from vault_librarian.writer import merge_tags, prepare_state_file
 
 CHECKPOINTS = "checkpoints.sqlite"
 # Our own types stored in checkpoints. An explicit allowlist switches LangGraph from "load anything,
@@ -194,8 +194,8 @@ def new_batch_id() -> str:
 
 @contextmanager
 def open_checkpointer(vault: Vault) -> Iterator[SqliteSaver]:
-    path = vault.root / STATE_DIR / CHECKPOINTS
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = vault.state_file(CHECKPOINTS)
+    prepare_state_file(path)
     conn = sqlite3.connect(path, check_same_thread=False)
     try:
         yield SqliteSaver(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES))

@@ -3,6 +3,8 @@
 Nothing in this module writes to disk; the single write path is `writer.py`.
 """
 
+import os
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -18,6 +20,21 @@ CONVENTION_FILES = (
     "Resources/Vault/note structure.md",
 )
 INBOX = "Inbox"
+
+
+DEFAULT_EXCLUDES = (".obsidian", ".trash", "Attachments", ".librarian")
+
+
+def validate_exclusion(value: str) -> str:
+    """Bare names match anywhere; slash-separated paths name a vault-rooted subtree."""
+    if (
+        not value
+        or value.startswith("/")
+        or "\\" in value
+        or any(part in ("", ".", "..") for part in value.split("/"))
+    ):
+        raise ValueError(f"invalid excluded folder: {value!r}; use a vault-relative folder")
+    return value
 
 
 class VaultPathError(ValueError):
@@ -52,6 +69,10 @@ class Note:
         }
 
 
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _s(value: Any) -> str | None:
     return None if value is None else str(value)
 
@@ -59,7 +80,13 @@ def _s(value: Any) -> str | None:
 class Vault:
     def __init__(self, root: Path, excludes: tuple[str, ...] = ()) -> None:
         self.root = Path(root).expanduser().resolve()
-        self.excludes = frozenset(excludes)
+        self.excludes = frozenset(validate_exclusion(e) for e in (*DEFAULT_EXCLUDES, *excludes))
+        # Matched case- and normalization-insensitively: on case-insensitive filesystems (macOS by
+        # default) `private/x.md` opens `Private/x.md`, so an exact match would let it through.
+        self._bare = frozenset(_fold(e) for e in self.excludes if "/" not in e)
+        self._trees = frozenset(
+            tuple(_fold(p) for p in e.split("/")) for e in self.excludes if "/" in e
+        )
         self._held_out: set[str] = set()  # rel paths hidden from every read (used by the eval)
 
     # ---- path safety -------------------------------------------------
@@ -67,7 +94,13 @@ class Vault:
     def resolve(self, path: str | Path) -> Path:
         """Absolute path for a vault-relative (or absolute) path, or raise VaultPathError."""
         p = Path(path)
-        candidate = (p if p.is_absolute() else self.root / p).resolve()
+        lexical = p if p.is_absolute() else self.root / p
+        if self.is_excluded(lexical):
+            raise VaultPathError(f"path is in an excluded folder or escapes the vault: {path}")
+        try:
+            candidate = lexical.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise VaultPathError(f"cannot resolve path: {path}") from exc
         if not candidate.is_relative_to(self.root):
             raise VaultPathError(f"path escapes the vault: {path}")
         if self.is_excluded(candidate):
@@ -75,11 +108,38 @@ class Vault:
         return candidate
 
     def is_excluded(self, path: Path) -> bool:
-        rel = path.resolve().relative_to(self.root)
-        return any(part in self.excludes for part in rel.parts)
+        try:
+            for candidate in (path.absolute(), path.resolve()):
+                if not candidate.is_relative_to(self.root):
+                    return True
+                parts = tuple(_fold(p) for p in candidate.relative_to(self.root).parts)
+                if any(name in parts for name in self._bare) or any(
+                    parts[: len(tree)] == tree for tree in self._trees
+                ):
+                    return True
+        except (OSError, RuntimeError):
+            return True
+        return False
 
     def rel(self, path: Path) -> str:
         return path.resolve().relative_to(self.root).as_posix()
+
+    def state_file(self, name: str) -> Path:
+        """Reject existing state-directory, database and SQLite sidecar symlinks."""
+        state = self.root / ".librarian"
+        path = state / name
+        if path.parent != state:
+            raise VaultPathError("state filenames must be direct children of .librarian")
+        for candidate in (
+            state,
+            path,
+            Path(str(path) + "-wal"),
+            Path(str(path) + "-shm"),
+            Path(str(path) + "-journal"),
+        ):
+            if candidate.is_symlink():
+                raise VaultPathError(f"symlink in librarian state: {candidate.name}")
+        return path
 
     # ---- reading -----------------------------------------------------
 
@@ -102,15 +162,33 @@ class Vault:
         base = self.resolve(folder) if folder else self.root
         if not base.is_dir():
             return
-        for p in sorted(base.rglob("*.md")):
-            # rglob can traverse symlinks out of the vault; resolve() in is_excluded guards the
-            # exclusion check, and the relative_to check below guards the root.
-            try:
-                inside = p.resolve().is_relative_to(self.root)
-                if inside and not self.is_excluded(p) and self.rel(p) not in self._held_out:
+        for directory, dirs, files in os.walk(base, followlinks=False):
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not self.is_excluded(Path(directory) / d)
+                and not (Path(directory) / d).is_symlink()
+            )
+            for name in sorted(files):
+                p = Path(directory) / name
+                if (
+                    p.suffix == ".md"
+                    and not self.is_excluded(p)
+                    and self.rel(p) not in self._held_out
+                ):
                     yield p
-            except OSError:
-                continue
+
+    def iter_dirs(self) -> Iterator[Path]:
+        """Enumerate permitted directories without traversing symlinks or private subtrees."""
+        for directory, dirs, _ in os.walk(self.root, followlinks=False):
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not self.is_excluded(Path(directory) / d)
+                and not (Path(directory) / d).is_symlink()
+            )
+            for name in dirs:
+                yield Path(directory) / name
 
     def read_note(self, path: str | Path) -> Note:
         p = self.resolve(path)
@@ -138,7 +216,7 @@ class Vault:
         """The vault's own rule documents, concatenated. Missing files are reported inline."""
         parts = []
         for rel in CONVENTION_FILES:
-            p = self.root / rel
+            p = self.resolve(rel)
             if p.is_file():
                 parts.append(f"<!-- {rel} -->\n{p.read_text(encoding='utf-8')}")
             else:

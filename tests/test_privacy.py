@@ -48,10 +48,10 @@ def run_gate(s, targets, *, yes=False, answer=True, tmp_path):
 
 
 def test_cloud_provider_restores_default_excludes():
-    """A narrowed exclude list is honoured locally, never with a cloud model."""
+    """Mandatory excludes are enforced for every provider."""
     assert set(DEFAULT_EXCLUDES) <= set(cloud(excludes=(".obsidian",)).excludes)
     local = Settings(vault_root=FIXTURE, excludes=(".obsidian",))
-    assert local.excludes == (".obsidian", "Private")  # private folders stay excluded everywhere
+    assert set(DEFAULT_EXCLUDES) | {"Private"} <= set(local.excludes)
 
 
 def test_local_run_passes_straight_through(tmp_path):

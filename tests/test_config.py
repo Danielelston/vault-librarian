@@ -12,11 +12,11 @@ def test_default_excludes_name_nothing_personal(monkeypatch):
 
 
 def test_private_folders_from_env_are_always_excluded(monkeypatch):
-    monkeypatch.setenv("LIBRARIAN_PRIVATE_FOLDERS", "Work, Family/")
+    monkeypatch.setenv("LIBRARIAN_PRIVATE_FOLDERS", "Work, Family")
     monkeypatch.setenv("LIBRARIAN_EXCLUDES", ".obsidian")
     s = Settings()
     assert s.private_folders == ("Work", "Family")
-    assert s.excludes == (".obsidian", "Work", "Family")
+    assert set(DEFAULT_EXCLUDES) | {"Work", "Family"} <= set(s.excludes)
 
 
 def test_model_and_ollama_url_from_env(monkeypatch):
