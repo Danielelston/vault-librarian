@@ -80,14 +80,15 @@ uses a sign-in route OpenAI's terms do not allow, so it is parked. Read
 
 ## Quick start
 
-**1. Install.** Clone the repo and install the command. `uv tool install -e .` puts `librarian` and its
-short alias `vlib` on your PATH, and `-e` keeps them tracking this checkout, so a `git pull` updates them.
+**1. Install.** With [uv](https://docs.astral.sh/uv/), this puts `librarian` and its short alias `vlib` on
+your PATH (uv fetches Python 3.13 if you don't have it). `uv tool upgrade vault-librarian` updates it.
 
 ```bash
-git clone https://github.com/Danielelston/vault-librarian.git
-cd vault-librarian
-uv tool install -e .
+uv tool install vault-librarian
 ```
+
+To work on the code instead, clone the repo and run `uv tool install -e .` in it: `-e` keeps the command
+tracking your checkout. See [Development](#development).
 
 **2. Pull the models.** One chat model and one embedding model. `qwen3:8b` fits a 12 GB GPU; `vlib doctor`
 in step 4 says whether a bigger one would fit yours.
@@ -98,10 +99,12 @@ ollama pull nomic-embed-text
 ```
 
 **3. Try it on the example vault (optional).** [`examples/vault/`](https://github.com/Danielelston/vault-librarian/tree/main/examples/vault) is an invented vault with
-notes waiting in its Inbox. Work on a copy; nothing you do there touches your own notes.
+notes waiting in its Inbox. It lives in the repository, not the installed package, so fetch a copy; nothing
+you do there touches your own notes.
 
 ```bash
-cp -r examples/vault /tmp/example-vault
+git clone --depth 1 https://github.com/Danielelston/vault-librarian.git /tmp/vault-librarian
+cp -r /tmp/vault-librarian/examples/vault /tmp/example-vault
 LIBRARIAN_VAULT_ROOT=/tmp/example-vault LIBRARIAN_PRIVATE_FOLDERS=Private vlib
 ```
 
@@ -587,7 +590,8 @@ The code includes an optional `--provider chatgpt` backend that uses a ChatGPT s
 logs every tool read. It filed better (87–92% exact folder vs 78%, at about twice the latency). It is
 **parked**: it signs in with the Codex CLI's client ID and calls `chatgpt.com/backend-api`, both of which
 OpenAI's Sign in with ChatGPT terms rule out. A sanctioned route needs your own client ID (currently
-waitlisted) and `api.openai.com/v1/responses`. The tool is local-only until then.
+waitlisted) and `api.openai.com/v1/responses`. The tool is local-only until then. The `chatgpt` optional
+extra (`vault-librarian[chatgpt]`) still exists in published releases but is unsupported there.
 
 ### Anthropic API backend (set aside)
 
@@ -599,6 +603,9 @@ selected, and the terminal UI refuses to run with it.
 ## Development
 
 ```bash
+git clone https://github.com/Danielelston/vault-librarian.git && cd vault-librarian
+uv sync
+uv tool install -e .   # optional: `librarian`/`vlib` on your PATH, tracking this checkout
 uv run pytest && uv run ruff check && uv run ruff format --check && uv run basedpyright
 ```
 
