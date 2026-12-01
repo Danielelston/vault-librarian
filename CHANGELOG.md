@@ -9,7 +9,7 @@ they must do when they upgrade. Add to **Unreleased** as changes merge; a releas
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-11-30
 
 The first release.
 
