@@ -54,9 +54,12 @@ jobs:
   # macOS is a supported platform, and the writer leans on platform behaviour: directory descriptors,
   # O_NOFOLLOW, hard links, flock, extended attributes, and a case-insensitive filesystem by default.
   # Lint and types are platform-independent and run above.
+  # Intel, because arm64 (macos-latest) runners were often unavailable; both reproduce the same bugs.
+  # Move to macos-latest before GitHub retires the Intel image (announced for August 2027).
+  # Not a required check, so a runner outage cannot block merging: re-run it instead.
   macos:
     name: Tests (macOS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
