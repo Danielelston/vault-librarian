@@ -9,33 +9,6 @@ they must do when they upgrade. Add to **Unreleased** as changes merge; a releas
 
 ## [Unreleased]
 
-### Added
-- A [repository safety and quality audit](docs/audits/2026-11-30.md), with confirmed gaps, strengths,
-  and verification limits.
-- Offline security regression tests, private security reporting guidance, and recovery instructions.
-
-### Changed
-- Exclusions always add to mandatory defaults. Use folder names or vault-relative subtree paths
-  without leading/trailing slashes, empty components, `.` or `..`.
-- New changes retain original note versions and full text in private state for recovery. Storage
-  grows until you reconcile and manually prune retained versions; see the README recovery guide.
-
-### Fixed
-- Enforce nested private subtrees, mandatory exclusions for every provider, guarded conventions,
-  safe directory discovery, and current policy on stale search results. Purge excluded index rows
-  before embedding work can fail.
-- Harden apply and undo against symlinked paths and temporary files, serialize writers, retain
-  recoverable source versions, preserve restrictive permission modes, and sync data and directories.
-  New recovery metadata is additive; older undo records remain supported.
-- Refuse CRLF/mixed-ending notes before changes, recover earlier undo history after a torn final
-  record, and report complete/middle corruption with a repair route.
-- Restore ledger state after resumed undo and refuse ACLs inherited at a destination.
-- Match exclusions case- and Unicode-normalization-insensitively, so `private/x.md` cannot reach
-  `Private/x.md` on a case-insensitive filesystem.
-- Keep the parked log, eval results and cloud send logs private and refuse symlinks in their place.
-- Apply no longer refuses every note on SELinux systems, or crashes on macOS, when checking ACLs.
-- Make type-checker environment discovery explicit without expanding the error baseline.
-
 ## [0.1.0] - unreleased
 
 The first release.
@@ -54,6 +27,22 @@ The first release.
 - Private folders (`LIBRARIAN_PRIVATE_FOLDERS`) are never read, indexed or sent, even to the local model.
 - `eval` scores the agent on notes already filed, to compare models and settings.
 - An invented example vault in `examples/` to try it on.
+- Safety: exclusions (bare folder names anywhere, or vault-relative subtrees) always add to the
+  mandatory defaults and match regardless of case; the conventions doc, search results and folder
+  discovery all honour them. Apply and undo refuse symlinked paths, serialize writers, keep exact note
+  bytes and permission modes, and retain the original version of every changed note in
+  `.librarian/recovery/` so a save made during apply is never lost. Writer state is kept private.
+- A torn final undo-log record no longer blocks undo of earlier changes; corruption elsewhere is
+  reported with its line number and a repair route.
+- [SECURITY.md](SECURITY.md) for private vulnerability reports, and a
+  [safety audit](docs/audits/2026-11-30.md) with its findings and fixes.
+
+### Known limitations
+- Notes with CRLF or mixed line endings, ACLs, extended attributes, special mode bits or another
+  owner are refused for manual handling. On macOS, ACLs are not checked.
+- Retained versions and the undo log's full-text copies grow until pruned by hand (see the README).
+  Adding an exclusion does not erase text already in `.librarian/` state or backups.
+- Durability assumes a local POSIX filesystem; network filesystems and sync services may differ.
 
 [Unreleased]: https://github.com/Danielelston/vault-librarian/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Danielelston/vault-librarian/releases/tag/v0.1.0

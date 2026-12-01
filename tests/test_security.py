@@ -622,3 +622,72 @@ def test_eval_results_refuse_symlinks_and_stay_private(vault, tmp_path):
     eval_dir.unlink()
     path = save(eval_dir, meta, {}, [])
     assert S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_case_insensitive_filesystem_cannot_read_private_notes(vault):
+    """Runs where the filesystem ignores case (macOS by default); skipped elsewhere."""
+    p = vault.root / "Private/Secret.md"
+    p.parent.mkdir()
+    p.write_text("# Synthetic secret\n")
+    if not (vault.root / "private/secret.md").exists():
+        pytest.skip("filesystem is case-sensitive")
+    v = Vault(vault.root, ("Private",))
+    for asked in ("private/secret.md", "PRIVATE/Secret.md"):
+        with pytest.raises(VaultPathError):
+            v.read_note(asked)
+    with pytest.raises(SendRefused):
+        check_targets(v, ["private/Secret.md"])
+
+
+def test_concurrent_first_open_of_a_state_file(tmp_path):
+    """Home and the Inbox page open the ledger at the same moment on first run (seen failing on
+    macOS with FileNotFoundError from an O_CREAT open)."""
+    import threading
+
+    errors = []
+    for n in range(200):
+        path = tmp_path / str(n) / ".librarian" / "ledger.sqlite"
+        barrier = threading.Barrier(8)
+
+        def open_it(path=path, barrier=barrier):
+            barrier.wait()
+            try:
+                writer.prepare_state_file(path)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=open_it) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert not errors, f"{len(errors)} failures, e.g. {errors[:3]}"
+
+
+def test_create_open_retries_a_transient_not_found(tmp_path, monkeypatch):
+    """The macOS race, injected: the first create-open fails, the retry succeeds."""
+    real_open, calls = os.open, []
+
+    def flaky(name, flags, *args, **kwargs):
+        if name == "ledger.sqlite" and flags & os.O_CREAT and not calls:
+            calls.append(name)
+            raise FileNotFoundError(2, "No such file or directory")
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", flaky)
+    path = tmp_path / ".librarian" / "ledger.sqlite"
+    writer.prepare_state_file(path)
+    assert calls and path.is_file()
+
+
+def test_create_open_gives_up_when_the_directory_is_gone(tmp_path, monkeypatch):
+    state = tmp_path / ".librarian"
+    state.mkdir()
+
+    def always_missing(name, flags, *args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    with writer._parent(state / "x") as fd:
+        monkeypatch.setattr(os, "open", always_missing)
+        with pytest.raises(FileNotFoundError):
+            writer._open_shared("x", os.O_CREAT | os.O_RDWR, dir_fd=fd)
