@@ -112,3 +112,14 @@ def test_triage_leaves_parked_notes_out(vault, monkeypatch):
     r = triage("--batch", "tp", input="q\n")
     assert r.exit_code == 0, r.output
     assert NOTE not in r.output and "(2 note(s))" in r.output  # 3 in the Inbox, 1 parked
+
+
+def test_retry_an_interrupted_thread(vault, monkeypatch):
+    model = use_model(monkeypatch, GOOD)
+    model.investigator.items = [RuntimeError("offline")]
+    assert triage(NOTE, "--batch", "retry").exit_code != 0
+    use_model(monkeypatch, GOOD)
+    result = triage(NOTE, "--batch", "retry")
+    assert "failed 1" in result.output and "--retry" in result.output
+    result = triage(NOTE, "--batch", "retry", "--retry", input="r\n")
+    assert "rejected 1" in result.output

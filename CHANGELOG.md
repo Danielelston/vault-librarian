@@ -9,6 +9,22 @@ they must do when they upgrade. Add to **Unreleased** as changes merge; a releas
 
 ## [Unreleased]
 
+### Fixed
+- Current privacy exclusions now apply to saved proposals, parked notes and displayed history.
+- Quitting finishes submitted Inbox decisions. Undo targets exactly the changes you confirmed.
+- Interrupted model calls are reported as failures. Retry setup or a proposal with Ctrl+R,
+  or restart interrupted proposals with `triage --batch ID --retry`.
+- Parked notes made in place stay out of the queue. Inboxes larger than 200 notes are fully listed.
+
+### Added
+- Use ? for shortcuts and the left and right arrows to page through large queues. Home refreshes
+  arrivals while preserving marks. Inbox and Audit show progress and Index identifies failed notes.
+- `compact` previews old completed threads. Use `--apply` to remove intermediate checkpoints while
+  preserving final outcomes and undo history.
+
+### Changed
+- Home, Audit, related links and search reuse directory listings or note data during a refresh.
+
 ## [0.1.0] - 2026-11-30
 
 The first release.

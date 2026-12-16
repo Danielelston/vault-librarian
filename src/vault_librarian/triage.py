@@ -27,7 +27,7 @@ CHECKPOINTS = "checkpoints.sqlite"
 # LANGGRAPH_STRICT_MSGPACK=true so an unlisted type in state fails a test instead of a resume.
 CHECKPOINT_TYPES = [("vault_librarian.schemas", "ProposalDraft")]
 
-Status = Literal["new", "paused", "done"]
+Status = Literal["new", "paused", "done", "interrupted", "failed"]
 
 
 @dataclass
@@ -173,6 +173,8 @@ Outcome = Literal["applied", "rejected", "skipped", "parked", "kept", "failed"]
 
 def outcome(values: dict[str, Any]) -> tuple[Outcome, str]:
     """How a finished note ended, and a line saying so."""
+    if values.get("interruption"):
+        return "failed", values["interruption"]
     if values.get("error"):
         return "failed", f"could not read: {values['error']}"
     if values.get("applied"):
@@ -192,13 +194,78 @@ def new_batch_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
 
 
+class VaultSaver(SqliteSaver):
+    def __init__(self, conn: sqlite3.Connection, vault: Vault):
+        super().__init__(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES))
+        self.vault = vault
+
+    def completed(self, thread: str, checkpoint: str) -> None:
+        # Opt-in compaction can identify terminal checkpoints without guessing at old schemas.
+        with self.lock, self.conn:
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS completed_threads ("
+                "thread_id TEXT PRIMARY KEY, checkpoint_id TEXT, finished INTEGER)"
+            )
+            self.conn.execute(
+                "INSERT OR REPLACE INTO completed_threads VALUES (?, ?, ?)",
+                (thread, checkpoint, int(time.time())),
+            )
+
+
+def compact(vault: Vault, days: int, *, apply: bool = False) -> int:
+    """Keep each terminal snapshot and all unfinished or unrecognized threads."""
+    path = vault.state_file(CHECKPOINTS)
+    if days < 1:
+        raise ValueError("keep at least one day")
+    if not path.exists():
+        return 0
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='completed_threads'"
+            ).fetchone():
+                return 0
+            rows = conn.execute(
+                """
+                SELECT t.thread_id,t.checkpoint_id FROM completed_threads t
+                JOIN checkpoints c ON c.thread_id=t.thread_id AND c.checkpoint_ns=''
+                WHERE t.finished < ?
+                GROUP BY t.thread_id,t.checkpoint_id
+                HAVING MAX(c.checkpoint_id)=t.checkpoint_id AND COUNT(*)>1
+            """,
+                (int(time.time()) - days * 86400,),
+            ).fetchall()
+            count = 0
+            for thread, checkpoint in rows:
+                if vault.is_excluded(vault.root / thread.partition(":")[2]):
+                    continue
+                count += 1
+                if apply:
+                    for table in ("writes", "checkpoints"):
+                        conn.execute(
+                            f"DELETE FROM {table} WHERE thread_id=? "
+                            "AND checkpoint_ns='' AND checkpoint_id < ?",
+                            (thread, checkpoint),
+                        )
+                    conn.execute(
+                        "UPDATE checkpoints SET parent_checkpoint_id=NULL "
+                        "WHERE thread_id=? AND checkpoint_ns='' AND checkpoint_id=?",
+                        (thread, checkpoint),
+                    )
+            return count
+    finally:
+        conn.close()
+
+
 @contextmanager
 def open_checkpointer(vault: Vault) -> Iterator[SqliteSaver]:
     path = vault.state_file(CHECKPOINTS)
     prepare_state_file(path)
     conn = sqlite3.connect(path, check_same_thread=False)
     try:
-        yield SqliteSaver(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINT_TYPES))
+        yield VaultSaver(conn, vault)
     finally:
         conn.close()
 
@@ -207,11 +274,26 @@ def _config(batch: str, note_path: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": f"{batch}:{note_path}"}, "recursion_limit": 60}
 
 
+def _status(saver, snap) -> Status:
+    if snap.interrupts:
+        if isinstance(saver, VaultSaver):
+            pending = snap.interrupts[0].value
+            paths = [link["path"] for link in pending.get("links", [])]
+            paths.extend(candidate["path"] for candidate in snap.values.get("candidates", []))
+            if pending.get("draft") and not pending.get("errors"):
+                paths.append(pending["draft"]["dest_folder"])
+            if any(saver.vault.is_excluded(saver.vault.root / p) for p in paths):
+                return "failed"
+        return "paused"
+    if snap.next:
+        return "failed" if any(t.error for t in snap.tasks) else "interrupted"
+    return "done" if snap.values else "new"
+
+
 def status(graph, batch: str, note_path: str) -> Status:
-    snap = graph.get_state(_config(batch, note_path))
-    if not snap.values:
-        return "new"
-    return "paused" if snap.next else "done"
+    if isinstance(graph.checkpointer, VaultSaver):
+        graph.checkpointer.vault.resolve(note_path)
+    return _status(graph.checkpointer, graph.get_state(_config(batch, note_path)))
 
 
 def forget(graph, batch: str, note_path: str) -> None:
@@ -243,11 +325,29 @@ def advance(
     With a `log`, a fresh proposal and a finished decision are recorded, once each: a call that
     only reads back a paused or finished note logs nothing."""
     cfg = _config(batch, note_path)
+    saver = graph.checkpointer
+    if isinstance(saver, VaultSaver):
+        saver.vault.resolve(note_path)
+    prior = graph.get_state(cfg)
+    current = _status(saver, prior)
+    if current in ("failed", "interrupted"):
+        reason = "Privacy settings changed" if prior.interrupts else f"Step {current}"
+        return Step(
+            {
+                "interruption": f"{reason}. Check History first. "
+                "Retry with Ctrl+R or triage --retry."
+            },
+            None,
+        )
+    if current == "done":
+        return Step(dict(prior.values), None)
+    if answer is not None and current != "paused":
+        return Step({"interruption": "Proposal is no longer pending. Rerun this note."}, None)
     started = time.monotonic()
     proposed = False
     if answer is not None:
         graph.invoke(Command(resume=answer), cfg)
-    elif not graph.get_state(cfg).values:
+    elif current == "new":
         start: dict[str, Any] = {"note_path": note_path, "batch": batch}
         if keep_folder:
             start["keep_folder"] = keep_folder  # made in place: keep it where it is by default
@@ -256,6 +356,10 @@ def advance(
     snap = graph.get_state(cfg)
     pending = snap.interrupts[0].value if snap.interrupts else None
     step = Step(dict(snap.values), pending)
+    if isinstance(saver, VaultSaver) and answer is not None and not snap.next and snap.config:
+        saver.completed(
+            cfg["configurable"]["thread_id"], snap.config["configurable"]["checkpoint_id"]
+        )
     if log is not None:
         if proposed and pending is not None:
             log.proposed(batch, note_path, pending, time.monotonic() - started)

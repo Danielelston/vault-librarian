@@ -7,6 +7,7 @@ import os
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,9 @@ class Vault:
         self._trees = frozenset(
             tuple(_fold(p) for p in e.split("/")) for e in self.excludes if "/" in e
         )
+        self._inventory: ContextVar[tuple[list[Path], list[Path]] | None] = ContextVar(
+            "inventory", default=None
+        )
         self._held_out: set[str] = set()  # rel paths hidden from every read (used by the eval)
 
     # ---- path safety -------------------------------------------------
@@ -157,9 +161,34 @@ class Vault:
     def held_out_paths(self) -> frozenset[str]:
         return frozenset(self._held_out)
 
+    @contextmanager
+    def inventory(self) -> Iterator[None]:
+        """Share a single directory walk within one read-only refresh, local to this task."""
+        if self._inventory.get() is not None:
+            yield
+            return
+        dirs: list[Path] = []
+        notes = list(self._walk(self.root, dirs))
+        token = self._inventory.set((notes, dirs))
+        try:
+            yield
+        finally:
+            self._inventory.reset(token)
+
     def iter_notes(self, folder: str = "") -> Iterator[Path]:
         """Markdown files under `folder`, skipping excluded folders. Sorted for stable output."""
         base = self.resolve(folder) if folder else self.root
+        cached = self._inventory.get()
+        if cached is not None:
+            for p in cached[0]:
+                if p.is_relative_to(base) and (
+                    not self._held_out or self.rel(p) not in self._held_out
+                ):
+                    yield p
+            return
+        yield from self._walk(base)
+
+    def _walk(self, base: Path, folders: list[Path] | None = None) -> Iterator[Path]:
         if not base.is_dir():
             return
         for directory, dirs, files in os.walk(base, followlinks=False):
@@ -169,17 +198,23 @@ class Vault:
                 if not self.is_excluded(Path(directory) / d)
                 and not (Path(directory) / d).is_symlink()
             )
+            if folders is not None:
+                folders.extend(Path(directory) / name for name in dirs)
             for name in sorted(files):
                 p = Path(directory) / name
                 if (
                     p.suffix == ".md"
                     and not self.is_excluded(p)
-                    and self.rel(p) not in self._held_out
+                    and (not self._held_out or self.rel(p) not in self._held_out)
                 ):
                     yield p
 
     def iter_dirs(self) -> Iterator[Path]:
         """Enumerate permitted directories without traversing symlinks or private subtrees."""
+        cached = self._inventory.get()
+        if cached is not None:
+            yield from cached[1]
+            return
         for directory, dirs, _ in os.walk(self.root, followlinks=False):
             dirs[:] = sorted(
                 d
@@ -191,15 +226,22 @@ class Vault:
                 yield Path(directory) / name
 
     def read_note(self, path: str | Path) -> Note:
+        return self.read_source(path)[1]
+
+    def read_source(self, path: str | Path) -> tuple[str, Note]:
         p = self.resolve(path)
         if not p.is_file() or self.rel(p) in self._held_out:
             raise FileNotFoundError(f"no such note: {path}")
         text = p.read_text(encoding="utf-8")
+        return text, self.parse(self.rel(p), text)
+
+    @staticmethod
+    def parse(rel: str, text: str) -> Note:
         try:
             post = frontmatter.loads(text)
-            return Note(self.rel(p), dict(post.metadata), post.content)
+            return Note(rel, dict(post.metadata), post.content)
         except Exception as exc:  # malformed YAML: keep the note readable, flag it
-            return Note(self.rel(p), {}, text, parse_error=f"{type(exc).__name__}: {exc}")
+            return Note(rel, {}, text, parse_error=f"{type(exc).__name__}: {exc}")
 
     def list_notes(self, folder: str = "", limit: int = 200) -> list[Note]:
         notes: list[Note] = []
@@ -210,7 +252,9 @@ class Vault:
         return notes
 
     def inbox(self) -> list[Note]:
-        return self.list_notes(INBOX)
+        if self.is_excluded(self.root / INBOX):
+            return []
+        return [self.read_note(p) for p in self.iter_notes(INBOX)]
 
     def conventions(self) -> str:
         """The vault's own rule documents, concatenated. Missing files are reported inline."""

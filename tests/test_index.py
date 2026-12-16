@@ -112,3 +112,26 @@ def test_search_skips_notes_moved_since_the_last_update(vault, index):
     src = vault.root / "Areas/Homelab/Proxmox backup.md"
     src.rename(vault.root / "Areas/Homelab/Moved.md")
     assert "Areas/Homelab/Proxmox backup.md" not in {h.path for h in index.search("proxmox", k=10)}
+
+
+def test_newly_hidden_paths_need_cleanup_without_displaying_their_names(vault, index):
+    from vault_librarian.stats import index_stats
+
+    index.update()
+    hidden = Vault(vault.root, (*FIXTURE_EXCLUDES, "Areas"))
+    stats = index_stats(hidden)
+    assert not stats.fresh and stats.removed > 0
+    assert not stats.removed_notes and not stats.gone_folders
+
+
+def test_index_identifies_the_failed_note_and_clears_it_after_retry(index, monkeypatch):
+    def fail(texts):
+        raise RuntimeError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index.embedder, "embed_documents", fail)
+        with pytest.raises(RuntimeError, match="offline"):
+            index.update()
+    assert index.failed_path == "Areas/Homelab/Proxmox backup.md"
+    index.update()
+    assert index.failed_path is None

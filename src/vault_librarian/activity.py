@@ -36,9 +36,11 @@ class ActivityLog:
     root: Path  # the vault's state folder
     model: str = ""
 
+    vault: Vault | None = None
+
     @classmethod
     def for_vault(cls, vault: Vault, model: str = "") -> "ActivityLog":
-        return cls(vault.state_file("decisions.jsonl").parent, model)
+        return cls(vault.state_file("decisions.jsonl").parent, model, vault)
 
     # ---- reading and writing -----------------------------------------
 
@@ -46,13 +48,20 @@ class ActivityLog:
         append_state(self.root / name, json.dumps(record, ensure_ascii=False))
 
     def records(self, name: str) -> list[dict[str, Any]]:
-        path = self.root / name
+        path = self.vault.state_file(name) if self.vault else self.root / name
         if not path.exists():
             return []
         out = []
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
-                out.append(json.loads(line))
+                record = json.loads(line)
+                if self.vault and any(
+                    self.vault.is_excluded(self.vault.root / record[key])
+                    for key in ("path", "folder")
+                    if record.get(key)
+                ):
+                    continue
+                out.append(record)
             except json.JSONDecodeError:  # a torn last line after a crash: skip it, keep the rest
                 continue
         return out

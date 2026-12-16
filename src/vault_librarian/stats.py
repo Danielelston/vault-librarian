@@ -19,8 +19,8 @@ from vault_librarian.activity import DECISIONS, INBOX, ActivityLog
 from vault_librarian.index import INDEX_NAME, indexable
 from vault_librarian.schemas import vault_folders
 from vault_librarian.triage import CHECKPOINTS
-from vault_librarian.vault import Vault
-from vault_librarian.writer import STATE_DIR, UndoLog, sha256
+from vault_librarian.vault import Note, Vault
+from vault_librarian.writer import UndoLog, sha256
 
 DAYS = 30  # the window of the per-day charts
 AGE_BUCKETS = (("today", 1), ("<1 wk", 7), ("<1 mo", 30), ("older", None))
@@ -87,14 +87,16 @@ def inbox_stats(
     now: datetime,
     parked: Iterable[str] = (),
     in_place: Iterable[str] = (),
+    notes: list[Note] | None = None,
 ) -> InboxStats:
     parked = set(parked)
-    inbox = [n for n in vault.inbox() if n.path not in parked]
-    made_here = [vault.read_note(rel) for rel in in_place]
+    inbox = [n for n in (notes if notes is not None else vault.inbox()) if n.path not in parked]
+    inbox_paths = {n.path for n in inbox}
+    made_here = [vault.read_note(rel) for rel in in_place if rel not in parked]
     ages = Counter()
     waiting = []
     for note in inbox + made_here:
-        here = note.path not in {n.path for n in inbox}
+        here = note.path not in inbox_paths
         p = vault.resolve(note.path)
         days = (now - datetime.fromtimestamp(p.stat().st_mtime)).total_seconds() / 86400
         waiting.append(Waiting(note.path, note.title, days, _snippet(note.body, note.title), here))
@@ -135,7 +137,7 @@ class HistoryStats:
 
 
 def history_stats(vault: Vault, now: datetime, recent: int = 5) -> HistoryStats:
-    records = UndoLog.for_vault(vault).records()
+    records = UndoLog.for_vault(vault).visible(vault)
     applied = [r for r in records if "id" in r]
     undone = {r["undo"] for r in records if "undo" in r}
     times = [t for r in applied if (t := _time(r.get("time")))]
@@ -267,7 +269,7 @@ WHERE EXISTS (SELECT 1 FROM writes w WHERE w.thread_id = c.thread_id
 
 def paused_batches(vault: Vault) -> list[Batch]:
     """Batches with notes paused at approval, newest first. Thread ids are `<batch>:<path>`."""
-    conn = _connect_ro(vault.root / STATE_DIR / CHECKPOINTS)
+    conn = _connect_ro(vault.state_file(CHECKPOINTS))
     if conn is None:
         return []
     try:
@@ -279,6 +281,8 @@ def paused_batches(vault: Vault) -> list[Batch]:
     batches: dict[str, Batch] = {}
     for thread in rows:
         batch, _, path = thread.partition(":")
+        if not path or vault.is_excluded(vault.root / path):
+            continue
         b = batches.setdefault(batch, Batch(batch))
         b.paused.append(path)
     for b in batches.values():
@@ -306,6 +310,7 @@ class IndexStats:
     model: str | None = None  # embedding model the index was built with
     updated: datetime | None = None  # when the last update finished
     chunks: int = 0
+    hidden_removed: int = 0
 
     @property
     def stale(self) -> int:
@@ -313,7 +318,7 @@ class IndexStats:
 
     @property
     def removed(self) -> int:
-        return len(self.removed_notes)
+        return len(self.removed_notes) + self.hidden_removed
 
     @property
     def fresh(self) -> bool:
@@ -325,7 +330,7 @@ def index_stats(vault: Vault) -> IndexStats:
     known: dict[str, str] = {}
     meta: dict[str, str] = {}
     chunks = 0
-    conn = _connect_ro(vault.root / STATE_DIR / INDEX_NAME)
+    conn = _connect_ro(vault.state_file(INDEX_NAME))
     if conn is not None:
         try:
             known = dict(conn.execute("SELECT path, sha FROM notes"))
@@ -349,17 +354,23 @@ def index_stats(vault: Vault) -> IndexStats:
             changed.append(rel)
     if "folders" in meta:  # folders recorded by the last finished update
         seen, now = set(json.loads(meta["folders"])), set(vault_folders(vault))
-        new_folders, gone_folders = sorted(now - seen), sorted(seen - now)
+        new_folders, gone_folders = (
+            sorted(now - seen),
+            sorted(f for f in seen - now if not vault.is_excluded(vault.root / f)),
+        )
     else:  # an index from before folders were recorded: folders with notes, none indexed
         folders = {rel.rsplit("/", 1)[0] for rel in paths}
         indexed = {rel.rsplit("/", 1)[0] for rel in paths if rel in known}
         new_folders, gone_folders = (sorted(folders - indexed) if known else []), []
+    gone = set(known) - set(paths)
+    visible = sorted(p for p in gone if not vault.is_excluded(vault.root / p))
     return IndexStats(
         indexed=len(paths) - len(new) - len(changed),
         total=len(paths),
         new_notes=new,
         changed_notes=changed,
-        removed_notes=sorted(set(known) - set(paths)),
+        removed_notes=visible,
+        hidden_removed=len(gone) - len(visible),
         new_folders=new_folders,
         gone_folders=gone_folders,
         exists=conn is not None,
@@ -466,7 +477,7 @@ def activity(vault: Vault, log: ActivityLog, limit: int = 200) -> list[Event]:
                 decision, str(decision)
             )
         events.append(Event(t, kind, name, "" if kind == "skipped" else r.get("folder") or ""))
-    records = UndoLog.for_vault(vault).records()
+    records = UndoLog.for_vault(vault).visible(vault)
     by_id = {r["id"]: r for r in records if "id" in r}
     for r in records:
         t = _time(r.get("time"))

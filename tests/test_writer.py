@@ -367,3 +367,21 @@ def test_crash_between_copy_and_remove_with_links_is_recoverable(vault, monkeypa
     monkeypatch.undo()
     assert undo(vault, last=1)[0][1] is None
     assert snapshot(vault) == before
+
+
+def test_link_targets_take_one_fresh_inventory(vault, monkeypatch):
+    from vault_librarian.writer import link_targets
+
+    calls = []
+    walk = vault.iter_notes
+
+    def counted():
+        calls.append(1)
+        return walk()
+
+    monkeypatch.setattr(vault, "iter_notes", counted)
+    paths = ["Areas/Homelab/Proxmox backup.md", "Projects/alpha/Design/Alpha feature.md"]
+    assert link_targets(vault, paths) == ["Proxmox backup", "Alpha feature"]
+    assert len(calls) == 1
+    (vault.root / "Inbox/Alpha feature.md").touch()
+    assert link_targets(vault, paths)[1] == "Projects/alpha/Design/Alpha feature"

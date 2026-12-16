@@ -3,6 +3,9 @@ import os
 # Fail tests (instead of logging a warning) if a checkpoint holds a type LangGraph would not load.
 # Must be set before langgraph is imported; pytest loads conftest first.
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
+# Fix the headless renderer's palette before Rich or Textual is imported.
+os.environ.pop("NO_COLOR", None)
+os.environ["TERM"] = "xterm-256color"
 
 import socket
 

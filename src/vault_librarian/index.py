@@ -133,6 +133,7 @@ class Index:
         prepare_state_file(self.path)
         self.conn = sqlite3.connect(self.path)
         self.conn.executescript(SCHEMA)
+        self.failed_path: str | None = None
         self._matrix: np.ndarray | None = None
         self._rows: list[tuple[str, str]] = []  # (path, heading) per matrix row
 
@@ -175,11 +176,13 @@ class Index:
         seen: set[str] = set()
         for rel in indexable(self.vault):
             seen.add(rel)
-            sha = sha256(self.vault.resolve(rel).read_text(encoding="utf-8"))
+            self.failed_path = rel
+            text = self.vault.resolve(rel).read_text(encoding="utf-8")
+            sha = sha256(text)
             if known.get(rel) == sha:
                 counts["unchanged"] += 1
                 continue
-            note = self.vault.read_note(rel)
+            note = self.vault.parse(rel, text)
             chunks = chunk_note(note)
             vectors = self._embed([text for _, text in chunks])
             with self.conn:
@@ -202,6 +205,7 @@ class Index:
             counts["chunks"] += len(chunks)
             if progress:
                 progress(rel)
+        self.failed_path = None
         gone = set(known) - seen
         with self.conn:
             for rel in gone:
@@ -257,20 +261,24 @@ class Index:
         skip = set(exclude) | self.vault.held_out_paths
         best: dict[str, tuple[float, str]] = {}
         for (path, heading), score in zip(self._rows, sims.tolist(), strict=True):
-            if path in skip or self.vault.is_excluded(self.vault.root / path):
+            if path in skip:
                 continue
             if path not in best or score > best[path][0]:
                 best[path] = (score, heading)
         ranked = sorted(best.items(), key=lambda kv: -kv[1][0])
-        info = {
-            p: (t, f, ty)
-            for p, t, f, ty in self.conn.execute("SELECT path, title, folder, type FROM notes")
-        }
         hits: list[Hit] = []
         for path, (score, heading) in ranked:
-            if not (self.vault.root / path).is_file():
-                continue  # moved since the last update
-            title, folder, kind = info[path]
+            if (
+                self.vault.is_excluded(self.vault.root / path)
+                or not (self.vault.root / path).is_file()
+            ):
+                continue
+            row = self.conn.execute(
+                "SELECT title, folder, type FROM notes WHERE path=?", (path,)
+            ).fetchone()
+            if row is None:
+                continue
+            title, folder, kind = row
             hits.append(Hit(path, round(score, 4), title, folder, kind, heading))
             if len(hits) >= k:
                 break

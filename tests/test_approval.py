@@ -202,3 +202,93 @@ def test_a_new_folder_that_fits_the_structure_is_offered_at_once(vault):
 
     undo(vault, batch="b")
     assert snapshot(vault) == before  # the created folder is gone again
+
+
+def test_model_failure_is_not_reported_as_a_skip(vault):
+    from vault_librarian.triage import forget, outcome
+
+    g = graph_for(vault, FakeModel(investigate=[RuntimeError("offline")]))
+    with pytest.raises(RuntimeError, match="offline"):
+        advance(g, "retry", NOTE)
+    assert status(g, "retry", NOTE) == "failed"
+    assert outcome(advance(g, "retry", NOTE).values)[0] == "failed"
+    forget(g, "retry", NOTE)
+    assert advance(graph_for(vault, FakeModel(decide=[GOOD])), "retry", NOTE).pending
+
+
+def test_old_checkpoint_and_undo_log_from_release_81d7d4c(vault):
+    import gzip
+
+    from vault_librarian.triage import CHECKPOINTS, compact
+    from vault_librarian.writer import undo
+
+    legacy = FIXTURE.parent / "legacy"
+    before = snapshot(vault)
+    db = vault.state_file(CHECKPOINTS)
+    db.parent.mkdir(exist_ok=True)
+    db.write_bytes(gzip.decompress((legacy / "paused.sqlite.gz").read_bytes()))
+    assert compact(vault, 1, apply=True) == 0
+    graph = graph_for(vault, FakeModel())
+    pending = advance(graph, "resume", NOTE).pending
+    assert pending and pending["draft"]["type"] == "design"
+    advance(graph, "resume", NOTE, {"action": "reject"})
+    (vault.root / NOTE).unlink()
+    shutil.copyfile(legacy / "filed.md", vault.root / "Projects/alpha/Design/already tagged.md")
+    shutil.copyfile(legacy / "undo.jsonl", UndoLog.for_vault(vault).path)
+    assert undo(vault, last=1)[0][1] is None
+    assert snapshot(vault) == before
+
+
+def test_compact_keeps_final_state_pending_threads_and_undo(vault):
+    from vault_librarian.triage import compact
+    from vault_librarian.writer import undo
+
+    before = snapshot(vault)
+    g = graph_for(vault, FakeModel(decide=[GOOD]))
+    advance(g, "waiting", NOTE)
+    g = graph_for(vault, FakeModel(decide=[GOOD]))
+    advance(g, "done", NOTE)
+    advance(g, "done", NOTE, {"action": "approve"})
+    assert compact(vault, 1) == 0
+    from vault_librarian.triage import VaultSaver
+
+    assert isinstance(g.checkpointer, VaultSaver)
+    db = g.checkpointer.conn
+    with db:
+        db.execute("UPDATE completed_threads SET finished=0")
+    assert compact(vault, 1) == 1
+    assert compact(vault, 1, apply=True) == 1
+    assert compact(vault, 1) == 0
+    assert advance(g, "done", NOTE).values["applied"]["src"] == NOTE
+    assert status(g, "waiting", NOTE) == "paused"
+    assert undo(vault, last=1)[0][1] is None
+    assert snapshot(vault) == before
+
+
+def test_new_exclusions_hide_saved_proposals_and_parked_notes(vault, monkeypatch):
+    from datetime import datetime
+
+    from vault_librarian import intake, stats
+    from vault_librarian.activity import DECISIONS, ActivityLog
+    from vault_librarian.vault import VaultPathError
+
+    log = ActivityLog.for_vault(vault)
+    advance(graph_for(vault, FakeModel(decide=[GOOD])), "privacy", NOTE, log=log)
+    intake.park(vault, NOTE, datetime.now())
+    hidden = Vault(vault.root, (*FIXTURE_EXCLUDES, "Inbox"))
+    monkeypatch.setattr(intake, "body_sha", lambda p: pytest.fail("read excluded note"))
+    assert intake.parked(hidden, datetime.now()) == {}
+    assert stats.paused_batches(hidden) == []
+    assert ActivityLog.for_vault(hidden).records(DECISIONS) == []
+    with pytest.raises(VaultPathError):
+        advance(graph_for(hidden, FakeModel()), "privacy", NOTE)
+
+
+def test_newly_private_destination_blocks_resume_and_approval(vault):
+    advance(graph_for(vault, FakeModel(decide=[GOOD])), "privacy", NOTE)
+    hidden = Vault(vault.root, (*FIXTURE_EXCLUDES, "Projects/alpha"))
+    graph = graph_for(hidden, FakeModel())
+    assert status(graph, "privacy", NOTE) == "failed"
+    step = advance(graph, "privacy", NOTE, {"action": "approve"})
+    assert step.pending is None and "Privacy" in step.values["interruption"]
+    assert UndoLog.for_vault(vault).records() == []
