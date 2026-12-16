@@ -276,6 +276,9 @@ def triage(
     ] = None,
     provider: Provider = None,
     yes: Yes = False,
+    retry: bool = typer.Option(
+        False, "--retry", help="Restart interrupted proposals after checking History."
+    ),
 ) -> None:
     """File notes with your approval: propose, show the change, apply only what you approve.
 
@@ -321,10 +324,23 @@ def triage(
             on_read=send_log and send_log.read,
         )
         for path in targets:
-            if status(graph, batch, path) == "done":
+            current = status(graph, batch, path)
+            if retry and current in ("interrupted", "failed"):
+                from vault_librarian.triage import forget
+
+                forget(graph, batch, path)
+            if current == "done":
                 typer.echo(f"\n{path}: already handled in this batch")
                 continue
-            step = advance(graph, batch, path, log=log)
+            try:
+                step = advance(graph, batch, path, log=log)
+            except Exception as exc:
+                typer.echo(
+                    f"Proposal failed for {path} ({type(exc).__name__}). "
+                    f"Retry with librarian triage --batch {batch} --retry",
+                    err=True,
+                )
+                raise typer.Exit(code=1) from exc
             while step.pending is not None:
                 _show_pending(step.pending)
                 answer = _ask(step.pending)
@@ -469,20 +485,40 @@ def _summary(counts: dict[str, int], batch: str) -> None:
 
 
 @app.command()
+def compact(
+    days: int = typer.Option(90, min=1, help="Keep all checkpoints for this many days."),
+    apply: bool = typer.Option(
+        False, "--apply", help="Remove intermediate steps. Default is a preview."
+    ),
+) -> None:
+    """Compact old completed threads, keeping final outcomes and the entire undo log."""
+    from vault_librarian.triage import compact as compact_threads
+
+    count = compact_threads(_vault(Settings()), days, apply=apply)
+    typer.echo(
+        f"{count} completed thread(s) "
+        + ("compacted." if apply else "eligible. Use --apply to compact.")
+    )
+
+
+@app.command()
 def undo(
     last: Annotated[int | None, typer.Option(help="Undo the newest N changes.")] = None,
     batch: Annotated[str | None, typer.Option(help="Undo every change in this batch.")] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
 ) -> None:
     """Reverse applied changes, newest first (default: the last one)."""
-    from vault_librarian.writer import UndoLog
-    from vault_librarian.writer import undo as undo_changes
+    from vault_librarian.writer import UndoLog, undo_entries
 
     if last is not None and batch is not None:
         raise typer.BadParameter("use --last or --batch, not both")
     s = Settings()
     vault = _vault(s)
-    entries = UndoLog.for_vault(vault).applied()
+    entries = [
+        e
+        for e in UndoLog.for_vault(vault).applied()
+        if not any(vault.is_excluded(vault.root / e[k]) for k in ("src", "dst"))
+    ]
     if batch is not None:
         entries = [e for e in entries if e["batch"] == batch]
     else:
@@ -496,7 +532,7 @@ def undo(
     if not yes and not typer.confirm(f"Undo {len(entries)} change(s) in {vault.root}?"):
         raise typer.Exit()
     failed = 0
-    for entry, error in undo_changes(vault, batch=batch, last=None if batch else last):
+    for entry, error in undo_entries(vault, [e["id"] for e in entries]):
         if error:
             failed += 1
             typer.echo(f"  ! {entry['dst']}: {error}")
@@ -514,8 +550,9 @@ def history(
     from vault_librarian.writer import UndoLog
 
     s = Settings()
-    log = UndoLog.for_vault(_vault(s))
-    records = log.records()
+    vault = _vault(s)
+    log = UndoLog.for_vault(vault)
+    records = log.visible(vault)
     undone = {r["undo"] for r in records if "undo" in r}
     entries = [r for r in records if "id" in r][-limit:]
     if not entries:

@@ -396,3 +396,93 @@ def test_the_inbox_page_can_recompose(vault):
         assert app.inbox.batch_id == "b1"
 
     drive(app, recompose)
+
+
+def test_pages_preserve_marks_and_help_returns_to_same_note(vault):
+    from vault_librarian.home import Shortcuts
+
+    paths = [f"Inbox/{n}.md" for n in range(103)]
+    for path in paths:
+        (vault.root / path).write_text("sample")
+    app = make_app(vault, fake(*[GOOD] * 6, notes=6), paths)
+
+    async def browse(pilot):
+        await until(pilot, lambda: state(app, paths[0]) == "ready")
+        page = app.inbox
+        assert page is not None
+        await pilot.press("r", "right")
+        await until(pilot, lambda: page.current == 100)
+        assert len(page.query_one("#queue").children) == 100
+        await pilot.press("question_mark")
+        assert isinstance(app.screen, Shortcuts)
+        await pilot.press("escape", "left")
+        await until(pilot, lambda: page.current == 0)
+        assert page.items[0].staged == "reject"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: state(app, paths[0]) == "rejected")
+
+    drive(app, browse)
+
+
+def test_retry_failed_setup_without_restarting_app(vault):
+    attempts = []
+
+    def setup(stack):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("offline")
+        return make_app(vault, fake(GOOD)).ctx.setup()(stack)
+
+    app = LibrarianApp(context(vault, setup), start="inbox", targets=[NOTE])
+
+    async def retry(pilot):
+        page = app.inbox
+        assert page is not None
+        await until(pilot, lambda: page.start_error)
+        await pilot.press("ctrl+r")
+        await until(pilot, lambda: state(app, NOTE) == "ready")
+
+    drive(app, retry)
+    assert len(attempts) == 2
+
+
+def test_quit_drains_a_submitted_batch_behind_a_blocked_runner(vault):
+    import threading
+
+    from vault_librarian.runner import NOW
+
+    app = make_app(vault, fake(GOOD, GOOD), [NOTE, OTHER])
+    started, gate = threading.Event(), threading.Event()
+
+    async def submit(pilot):
+        page = app.inbox
+        assert page is not None
+        await until(pilot, lambda: state(app, OTHER) == "ready")
+        await pilot.press("a", "r")
+        page.runner.submit(NOW, lambda g: started.set() or gate.wait(5))
+        await until(pilot, started.is_set)
+        page.send_marked()
+        assert "2 queued" in page._tally().plain
+        app.action_quit_app()
+        gate.set()
+        await until(pilot, lambda: not app.is_running)
+
+    result = drive(app, submit)
+    assert result is not None
+    assert result.counts["applied"] == 1
+    assert result.counts["rejected"] == 1
+    assert len(UndoLog.for_vault(vault).applied()) == 1
+
+
+def test_prepares_only_one_note_ahead(vault):
+    last = "Inbox/third.md"
+    (vault.root / last).write_text("# Third")
+    model = fake(GOOD, GOOD, GOOD, notes=3)
+    app = make_app(vault, model, [NOTE, OTHER, last])
+
+    async def review(pilot):
+        await until(pilot, lambda: state(app, OTHER) == "ready")
+        await pilot.pause(0.1)
+        assert state(app, last) == "new" and model.decider.calls == 2
+
+    drive(app, review)

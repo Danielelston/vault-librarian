@@ -172,7 +172,7 @@ class HistoryPage(Screen):
 
     def load(self) -> None:
         """Read the undo log again and redraw, keeping the highlighted row where it can."""
-        self.batches = batches(UndoLog.for_vault(self.vault).records())
+        self.batches = batches(UndoLog.for_vault(self.vault).visible(self.vault))
         self.changes = {c.id: c for b in self.batches for c in b.changes}
         self.marked &= {c.id for c in self.changes.values() if not c.undone}
         applied = sum(len(b.applied) for b in self.batches)
@@ -332,7 +332,7 @@ class HistoryPage(Screen):
         self._confirm(chosen, f"Undo {len(chosen)} marked change(s)?")
 
     def action_undo_newest(self) -> None:
-        applied = UndoLog.for_vault(self.vault).applied()  # oldest first, in log order
+        applied = [e for e in UndoLog.for_vault(self.vault).applied() if e["id"] in self.changes]
         if not applied:
             self.notify("Nothing to undo.")
             return

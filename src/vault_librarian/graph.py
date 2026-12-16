@@ -34,7 +34,7 @@ from vault_librarian.writer import (
     ApplyError,
     apply_change,
     as_tags,
-    link_target,
+    link_targets,
     linked_targets,
     planned_changes,
     sha256,
@@ -157,8 +157,10 @@ def build_graph(
 
     def ingest(state: State) -> State:
         try:
-            note = state.get("note") or vault.read_note(state["note_path"])
-            raw = None if "note" in state else vault.resolve(state["note_path"]).read_text("utf-8")
+            if "note" in state:
+                raw, note = None, state["note"]
+            else:
+                raw, note = vault.read_source(state.get("note_path", ""))
         except (VaultPathError, FileNotFoundError, UnicodeDecodeError) as exc:
             return {"error": str(exc)}
         body = note.body[:MAX_NOTE_PROMPT_CHARS]
@@ -343,6 +345,8 @@ def build_graph(
         meta = state.get("meta") or {}
         changes = planned_changes(meta, draft.model_dump()) if draft and not state["errors"] else {}
         dest = folder_check(draft.dest_folder, vault) if draft and not state["errors"] else None
+        related = draft.related if draft and not state.get("errors") else []
+        targets = link_targets(vault, [r.path for r in related])
         answer = interrupt(
             {
                 "note_path": state["note_path"],
@@ -351,8 +355,8 @@ def build_graph(
                 "current": {k: meta.get(k) for k in changes},
                 "existing_tags": as_tags(meta.get("tags")),
                 "links": [
-                    {"path": r.path, "reason": r.reason, "link": link_target(vault, r.path)}
-                    for r in (draft.related if draft and not state["errors"] else [])
+                    {"path": r.path, "reason": r.reason, "link": target}
+                    for r, target in zip(related, targets, strict=True)
                 ],
                 "errors": state["errors"],
                 "reasons": state["reasons"],
@@ -403,7 +407,7 @@ def build_graph(
                 changes,
                 expected_sha=state["source_sha"],
                 batch=state.get("batch", "adhoc"),
-                links=[link_target(vault, r.path) for r in draft.related],
+                links=link_targets(vault, [r.path for r in draft.related]),
             )
         except ApplyError as exc:
             return {"apply_error": str(exc)}

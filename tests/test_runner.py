@@ -80,3 +80,22 @@ def test_stop_can_be_called_more_than_once():
     r.stop(5)
     assert not r._thread.is_alive()
     Runner(lambda stack: None).stop(0)  # never started: also fine
+
+
+def test_stop_drains_submitted_answers_in_order_before_exit():
+    from vault_librarian.runner import ANSWER
+
+    started, gate = threading.Event(), threading.Event()
+    order = []
+    r = Runner(lambda stack: None)
+    r.start().result(5)
+    r.submit(AHEAD, lambda g: started.set() or gate.wait(5))
+    assert started.wait(5)
+    extra = r.submit(NOW, lambda g: order.append("speculative"))
+    r.submit(ANSWER, lambda g: order.append("first"))
+    r.submit(ANSWER, lambda g: order.append("second"))
+    r.stop(0)
+    assert r.submit(ANSWER, lambda g: None).cancelled()
+    gate.set()
+    r.stop(5)
+    assert extra.cancelled() and order == ["first", "second"]

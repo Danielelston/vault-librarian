@@ -7,6 +7,10 @@ on:
   schedule:
     - cron: "17 6 * * 1"  # Mondays: catches a new dependency release that breaks an installed copy
 
+env:
+  TERM: xterm-256color
+  PYTEST_ADDOPTS: "-o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true"
+
 permissions:
   contents: read
 
@@ -29,6 +33,7 @@ jobs:
           extra_args: --results=verified,unknown
 
   test:
+    timeout-minutes: 20
     name: Tests and lint
     runs-on: ubuntu-latest
     steps:
@@ -58,6 +63,7 @@ jobs:
   # Move to macos-latest before GitHub retires the Intel image (announced for August 2027).
   # Not a required check, so a runner outage cannot block merging: re-run it instead.
   macos:
+    timeout-minutes: 20
     name: Tests (macOS)
     runs-on: macos-15-intel
     steps:
@@ -80,6 +86,7 @@ jobs:
   # An installed copy (pip, pipx, uv tool) ignores uv.lock and resolves anything in pyproject.toml's
   # ranges. Test the built wheel at both ends: the oldest versions allowed and the newest.
   deps:
+    timeout-minutes: 20
     name: Dependency range (${{ matrix.resolution }})
     runs-on: ubuntu-latest
     strategy:

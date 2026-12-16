@@ -135,6 +135,7 @@ class AuditPage(Screen):
     def __init__(self, vault: Vault, busy: Callable[[], bool] = lambda: False) -> None:
         super().__init__()
         self.vault, self.busy = vault, busy
+        self.fixing = False
         self.report: Report | None = None
         self.rows: dict[str, tuple[NoteFindings | None, Finding | None]] = {}
         self.marked: set[str] = set()  # row ids of fixable findings
@@ -164,6 +165,8 @@ class AuditPage(Screen):
         self.app.call_from_thread(self.show, found)
 
     def show(self, found: Report) -> None:
+        if self.fixing:
+            return
         self.report = found
         self.query_one("#bar", Static).update(
             page_bar(
@@ -361,22 +364,47 @@ class AuditPage(Screen):
                 "The Inbox page is applying a change; fix when it has finished.", severity="warning"
             )
             return
+        checked = self.report
         body = change_lines(fixes, self._before(fixes))
         body.append(FIX_NOTE, "dim")
 
         def done(yes: bool | None) -> None:
             if yes:
-                self.fix(fixes)
+                self.fix(fixes, checked)
 
         self.app.push_screen(ConfirmScreen(title, body), done)
 
-    def fix(self, fixes: dict[str, dict[str, Any]]) -> None:
-        if self.report is None or self.busy():
+    def fix(self, fixes: dict[str, dict[str, Any]], checked: Report | None) -> None:
+        if checked is None or self.fixing or self.busy():
             self.notify(
                 "The Inbox page is applying a change; nothing was written.", severity="warning"
             )
             return
-        results = audit.apply(self.vault, fixes, self.report)
+        self.fixing = True
+        self._progress(0, len(fixes))
+        self._apply(fixes, checked)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool:
+        return not self.fixing
+
+    def _progress(self, count: int, total: int) -> None:
+        self.query_one("#bar", Static).update(
+            page_bar("audit", f"Applying fixes · {count}/{total}")
+        )
+
+    @work(thread=True, group="fix")
+    def _apply(self, fixes: dict[str, dict[str, Any]], checked: Report) -> None:
+        def progress(count: int) -> None:
+            self.app.call_from_thread(self._progress, count, len(fixes))
+
+        try:
+            results = audit.apply(self.vault, fixes, checked, progress=progress)
+        except Exception as exc:
+            results = [("Audit stopped. Check History", str(exc))]
+        self.app.call_from_thread(self._finished, results)
+
+    def _finished(self, results: list[tuple[str, str | None]]) -> None:
+        self.fixing = False
         failed = [(rel, err) for rel, err in results if err]
         if len(results) > len(failed):
             self.notify(f"fixed {len(results) - len(failed)} note(s) · undo from History (2)")

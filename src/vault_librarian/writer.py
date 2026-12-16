@@ -18,6 +18,7 @@ import re
 import time
 import uuid
 import warnings
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -151,11 +152,19 @@ def linked_targets(body: str) -> set[str]:
     return {m.strip().lower() for m in _LINK.findall(body)}
 
 
+def link_targets(vault: Vault, paths: list[str]) -> list[str]:
+    """Resolve all links against one fresh inventory, including newly ambiguous names."""
+    if not paths:
+        return []
+    counts = Counter(p.stem for p in vault.iter_notes())
+    return [
+        Path(rel).stem if counts[Path(rel).stem] <= 1 else rel.removesuffix(".md") for rel in paths
+    ]
+
+
 def link_target(vault: Vault, rel: str) -> str:
     """How to write a link to `rel`: the file name, or the path when the name is not unique."""
-    stem = Path(rel).stem
-    same = [p for p in vault.iter_notes() if p.stem == stem]
-    return stem if len(same) <= 1 else rel.removesuffix(".md")
+    return link_targets(vault, [rel])[0]
 
 
 def glob_escape(text: str) -> str:
@@ -300,6 +309,16 @@ class UndoLog:
                     f"Corrupt undo log at line {n + 1}; preserve it and repair a copy"
                 ) from exc
         return records
+
+    def visible(self, vault: Vault) -> list[dict[str, Any]]:
+        """Filter the presentation of history without altering recovery records."""
+        records = self.records()
+        hidden = {
+            r["id"]
+            for r in records
+            if "id" in r and any(vault.is_excluded(vault.root / r[k]) for k in ("src", "dst"))
+        }
+        return [r for r in records if r.get("id", r.get("undo")) not in hidden]
 
     def applied(self) -> list[dict[str, Any]]:
         """Apply entries not yet undone, oldest first."""

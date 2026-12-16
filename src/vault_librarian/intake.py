@@ -16,7 +16,7 @@ from typing import Any, Literal
 from vault_librarian.ledger import Ledger, body_sha
 from vault_librarian.schemas import ProposalDraft, VaultFacts, validate_draft
 from vault_librarian.vault import Vault
-from vault_librarian.writer import STATE_DIR, append_state, as_tags
+from vault_librarian.writer import append_state, as_tags
 
 Intake = Literal["strict", "hydrated"]
 PARKED = "parked.jsonl"
@@ -69,10 +69,6 @@ def in_place(vault: Vault, mode: Intake) -> list[str]:
 # ---- parked ----------------------------------------------------------------------------
 
 
-def _log(vault: Vault):
-    return vault.root / STATE_DIR / PARKED
-
-
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -82,13 +78,19 @@ def _append(vault: Vault, record: dict[str, Any]) -> None:
 
 
 def records(vault: Vault) -> list[dict[str, Any]]:
-    path = _log(vault)
+    path = vault.state_file(PARKED)
     if not path.exists():
         return []
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
-            out.append(json.loads(line))
+            record = json.loads(line)
+            if (
+                isinstance(record, dict)
+                and isinstance(record.get("path"), str)
+                and not vault.is_excluded(vault.root / record["path"])
+            ):
+                out.append(record)
         except json.JSONDecodeError:
             continue
     return out
@@ -102,7 +104,7 @@ def park(vault: Vault, rel: str, now: datetime, days: int = SNOOZE_DAYS) -> None
             "event": "parked",
             "path": rel,
             "time": _now(),
-            "body_sha": body_sha(vault.root / rel),
+            "body_sha": body_sha(vault.resolve(rel)),
             "until": until,
         },
     )
@@ -122,8 +124,8 @@ def parked(vault: Vault, now: datetime) -> dict[str, dict[str, Any]]:
     for rel, r in latest.items():
         if r.get("event") != "parked":
             continue
-        p = vault.root / rel
         try:
+            p = vault.resolve(rel)
             if datetime.fromisoformat(r["until"]) <= now or not p.is_file():
                 continue
             if body_sha(p) != r.get("body_sha"):

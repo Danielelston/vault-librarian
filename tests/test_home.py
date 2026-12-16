@@ -441,3 +441,52 @@ def test_card_column_grows_with_the_terminal(vault, size, least):
         assert app.screen.size.width - width >= 52  # the charts keep their room
 
     drive(app, look, size=size)
+
+
+def test_undo_uses_the_entry_in_the_dialog_even_if_history_changes(vault):
+    from test_writer import apply
+
+    first = apply(vault, NOTE, "Resources/Vault", {})
+    app = home_app(vault, fake())
+
+    async def confirm(pilot):
+        await loaded(pilot, app)
+        await pilot.press("u")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        later = apply(vault, OTHER, "Resources/Vault", {})
+        await pilot.press("y")
+        await until(pilot, lambda: (vault.root / first["src"]).exists())
+        assert (vault.root / later["dst"]).exists()
+
+    drive(app, confirm)
+
+
+def test_refresh_appends_arrivals_and_unparked_in_place_notes(vault):
+    from vault_librarian import intake
+    from vault_librarian.ledger import Ledger
+
+    Ledger.for_vault(vault).scan()
+    made = "Projects/alpha/Design/new.md"
+    (vault.root / made).write_text("new")
+    intake.park(vault, made, datetime.now())
+    app = home_app(vault, fake(GOOD, GOOD, GOOD, GOOD))
+
+    async def refresh(pilot):
+        await loaded(pilot, app)
+        page = app.inbox
+        assert page is not None
+        assert made not in app._targets("batch")[0]
+        assert made not in [it.path for it in page.items]
+        await pilot.press("1")
+        await until(pilot, lambda: page.items[0].state == "ready")
+        await pilot.press("r", "h")
+        await loaded(pilot, app)
+        app.open_inbox(batch="different")
+        assert page.items[0].staged == "reject" and page.batch_id != "different"
+        (vault.root / "Inbox/arrival.md").write_text("new")
+        await pilot.press("p", "enter")
+        await until(pilot, lambda: {made, "Inbox/arrival.md"} <= {i.path for i in page.items})
+        await pilot.press("1", "ctrl+s")
+        await until(pilot, lambda: page.items[0].state == "rejected")
+
+    drive(app, refresh)

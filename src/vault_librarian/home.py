@@ -30,6 +30,7 @@ from vault_librarian.audit_page import AuditPage
 from vault_librarian.history import HistoryPage
 from vault_librarian.index import Index
 from vault_librarian.index_page import IndexPage
+from vault_librarian.intake import Intake
 from vault_librarian.models import ModelStatus
 from vault_librarian.runner import Runner, Setup
 from vault_librarian.triage import discard, new_batch_id
@@ -57,7 +58,7 @@ class Context:
     eval_dirs: list[Path] = field(default_factory=list)
     checks: Callable[[], list[Any]] = list  # doctor checks; run off the UI thread
     models: Callable[[], ModelStatus] | None = None  # Ollama status; run off the UI thread
-    intake: str = "strict"  # point of truth for notes made outside the Inbox
+    intake: Intake = "strict"  # point of truth for notes made outside the Inbox
     open_index: Callable[[], Index] | None = None  # the related-notes index, for the Index page
     now: Callable[[], datetime] = datetime.now
 
@@ -527,16 +528,21 @@ class HomeScreen(Screen):
     def load(self) -> None:
         ctx, now = self.ctx, self.ctx.now()
         # Find notes made in place and note arrivals first, so the timeline shows them at once.
-        made_here = intake.in_place(ctx.vault, ctx.intake)
+        with ctx.vault.inventory():
+            made_here = intake.in_place(ctx.vault, ctx.intake)
+            notes = ctx.vault.inbox()
+            index = stats.index_stats(ctx.vault)
         parked = intake.parked(ctx.vault, now)
-        ctx.log.track_inbox(ctx.vault, [n.path for n in ctx.vault.inbox()] + made_here)
+        paths = [n.path for n in notes] + made_here
+        ctx.log.track_inbox(ctx.vault, paths)
         data = {
-            "inbox": stats.inbox_stats(ctx.vault, ctx.log, now, parked, made_here),
+            "inbox": stats.inbox_stats(ctx.vault, ctx.log, now, parked, made_here, notes),
+            "targets": [p for p in paths if p not in parked],
             "parked": parked,
             "history": stats.history_stats(ctx.vault, now),
             "decisions": stats.decision_stats(ctx.log, now),
             "batches": stats.paused_batches(ctx.vault),
-            "index": stats.index_stats(ctx.vault),
+            "index": index,
             "evals": stats.eval_runs(ctx.eval_dirs),
             "activity": stats.activity(ctx.vault, ctx.log),
             "corrections": stats.corrections(ctx.log),
@@ -566,8 +572,13 @@ class HomeScreen(Screen):
         idx: stats.IndexStats = d["index"]
         self.batches, self.history = d["batches"], hist
 
+        app = self.app
+        assert isinstance(app, LibrarianApp)
+        app.sync_queue(d["targets"], self.batches, d["parked"])
         paused = sum(len(b.paused) for b in self.batches)
         line = Text.assemble((str(inbox.waiting), "bold"), " waiting")
+        if app.inbox and (marked := app.inbox.marked()):
+            line.append(f" · {marked} marked · Ctrl+S in Inbox", "bold yellow")
         if inbox.in_place:
             line.append(" · ").append(str(inbox.in_place), "bold").append(" made in place")
         if inbox.parked:
@@ -802,7 +813,7 @@ class HomeScreen(Screen):
     @on(OptionList.OptionSelected, "#parked")
     def _unpark(self, event: OptionList.OptionSelected) -> None:
         intake.unpark(self.ctx.vault, event.option.id)
-        self.notify(f"unparked {event.option.id}: it joins the next batch")
+        self.notify(f"unparked {event.option.id}: back in the queue")
         self.load()
 
     def action_batches(self) -> None:
@@ -860,9 +871,9 @@ class HomeScreen(Screen):
 
         def done(yes: bool) -> None:
             if yes:
-                from vault_librarian.writer import undo
+                from vault_librarian.writer import undo_entries
 
-                for entry, error in undo(self.ctx.vault, last=1):
+                for entry, error in undo_entries(self.ctx.vault, [e["id"]]):
                     if error:
                         self.notify(f"not undone: {error}", severity="error")
                     else:
@@ -881,11 +892,45 @@ class HomeScreen(Screen):
 # ---- the app -----------------------------------------------------------------------
 
 
+class Shortcuts(ModalScreen[None]):
+    DEFAULT_CSS = """
+    Shortcuts { align: center middle; }
+    Shortcuts VerticalScroll { width: 70; max-width: 95%; height: auto; max-height: 90%;
+        background: $surface; border: round $primary; padding: 1 2; }
+    """
+    BINDINGS = [("escape,question_mark,enter", "close", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Static(Text("Keyboard shortcuts", style="bold cyan"))
+            yield Static(
+                Text("""
+0 / h   Home       1  Inbox     2  History     3  Index    4  Audit
+q       Quit       Esc  Back    ?  Shortcuts
+
+Home     i  Waiting notes    b  Batches    p  Parked    r  Refresh
+Inbox    ↑ ↓  Select    ← →  Previous / next 100 notes
+         a  Approve   e  Edit    r  Reject    s  Skip
+         p  Park      k  Keep in place       Ctrl+R  Retry
+         Ctrl+S  Submit marked decisions
+History  u  Undo latest    Enter  Undo selection
+Audit    Enter  Fix    e  Edit    k  Keep as is
+Both     Space  Mark    Ctrl+S  Review marked changes
+Index    u  Update    R  Rebuild
+
+Esc or Enter to close""")
+            )
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+
 class LibrarianApp(App[Result | None]):
     TITLE = "vault-librarian"
     HORIZONTAL_BREAKPOINTS = [(0, "-small"), (110, "-medium"), (170, "-large")]
     VERTICAL_BREAKPOINTS = [(0, "-short"), (50, "-tall")]
     BINDINGS = [
+        Binding("question_mark", "shortcuts", "Help", show=False),
         Binding("1", "page('inbox')", "Inbox"),
         Binding("2", "page('history')", "History"),
         Binding("3", "page('index')", "Index"),
@@ -921,7 +966,6 @@ class LibrarianApp(App[Result | None]):
             self.open_inbox(self.first_batch, self.first_targets)
         else:
             self.switch_mode("home")
-            self.call_after_refresh(self._warm)
 
     def applying(self) -> bool:
         """True while the Inbox page has a note being applied: undo waits for it."""
@@ -938,27 +982,40 @@ class LibrarianApp(App[Result | None]):
         notes made in place. Returns them and which were made in place."""
         vault = self.ctx.vault
         parked = intake.parked(vault, self.ctx.now())
-        inbox = [n.path for n in vault.inbox() if n.path not in parked]
+        inbox = [n.path for n in vault.inbox()]
         paused = next((b.paused for b in stats.paused_batches(vault) if b.id == batch), [])
         made_here = intake.in_place(vault, self.ctx.intake)
-        out = inbox + [p for p in paused if p not in inbox and (vault.root / p).is_file()]
-        out += [p for p in made_here if p not in out]
+        self.ctx.log.track_inbox(vault, inbox + made_here)
+        paused_here = [p for p in paused if (vault.root / p).is_file()]
+        out = list(dict.fromkeys(p for p in inbox + paused_here + made_here if p not in parked))
         return out, {p for p in out if not p.startswith(f"{INBOX}/")}
 
-    def _session(self, batch: str | None, targets: list[str] | None) -> InboxScreen:
+    def _session(
+        self, batch: str | None, targets: list[str] | None, *, discovered: bool = False
+    ) -> InboxScreen:
         """The Inbox page for `batch` (default: the newest paused batch, else a new one)."""
         batch = batch or (self.inbox.batch_id if self.inbox else self._default_batch())
         if self.inbox is not None and self.inbox.batch_id == batch and targets is None:
             return self.inbox
         self.forget_inbox()
-        self.ctx.log.track_inbox(self.ctx.vault, [n.path for n in self.ctx.vault.inbox()])
+        explicit = targets is not None and not discovered
         if targets is None:
             targets, here = self._targets(batch)
         else:
-            here = set()
+            if explicit:
+                self.ctx.log.track_inbox(self.ctx.vault, [n.path for n in self.ctx.vault.inbox()])
+                targets = list(
+                    dict.fromkeys(
+                        p
+                        for p in targets
+                        if not self.ctx.vault.is_excluded(self.ctx.vault.root / p)
+                    )
+                )
+            here = {p for p in targets if not p.startswith(f"{INBOX}/")} if discovered else set()
         page = InboxScreen(
             self.ctx.vault, targets, batch, self.ctx.setup(), log=self.ctx.log, in_place=here
         )
+        page.explicit = explicit
         self.inbox = page
         self.add_mode("inbox", lambda: page)
         return page
@@ -968,20 +1025,48 @@ class LibrarianApp(App[Result | None]):
         if self.inbox is None or (batch is not None and self.inbox.batch_id != batch):
             return
         old, self.inbox = self.inbox, None
+        old.closing = True
         if self.current_mode == "inbox":
             self.switch_mode("home")
         self.remove_mode("inbox")
         self.retired.append(old.runner)
         threading.Thread(target=old.runner.stop, daemon=True).start()
 
-    def _warm(self) -> None:
-        """Open the Inbox's index and checkpoints in the background, so `1` opens it warm."""
-        if self.ctx.vault.inbox() or stats.paused_batches(self.ctx.vault):
-            self._session(None, None).start(self)
+    def sync_queue(self, paths: list[str], batches: list[stats.Batch], parked: dict) -> None:
+        """Use Home's background scan for warm-up and subsequent discoveries."""
+        if self.closing:
+            return
+        if self.inbox is not None:
+            self.inbox.arrivals(paths)
+            return
+        if batches:
+            paths = list(
+                dict.fromkeys(
+                    paths
+                    + [
+                        p
+                        for p in batches[0].paused
+                        if (self.ctx.vault.root / p).is_file() and p not in parked
+                    ]
+                )
+            )
+        if paths:
+            self._session(
+                batches[0].id if batches else new_batch_id(), paths, discovered=True
+            ).start(self)
 
     def open_inbox(
         self, batch: str | None = None, targets: list[str] | None = None, focus: str | None = None
     ) -> None:
+        if self.closing:
+            return
+        if self.inbox and ((batch and batch != self.inbox.batch_id) or targets is not None):
+            if self.applying() or self.inbox.marked():
+                self.notify(
+                    "Finish or unmark pending decisions in Inbox before switching batches.",
+                    severity="warning",
+                )
+                return
         page = self._session(batch, targets)
         if not page.items:
             self.notify("The Inbox is empty.")
@@ -994,17 +1079,24 @@ class LibrarianApp(App[Result | None]):
     # ---- messages from runner threads ----------------------------------
 
     def on_stepped(self, message: Stepped) -> None:
-        message.page.stepped(message)
+        if message.page is self.inbox:
+            message.page.stepped(message)
 
     def on_runner_ready(self, message: RunnerReady) -> None:
-        message.page.runner_ready(message.error)
+        if message.page is self.inbox:
+            message.page.runner_ready(message.error)
 
     # ---- navigation and quitting ----------------------------------------
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if isinstance(self.screen, AuditPage) and self.screen.fixing:
+            return False
         if isinstance(self.screen, ModalScreen):
             return False  # typing in a form: digits and q are text
         return True
+
+    def action_shortcuts(self) -> None:
+        self.push_screen(Shortcuts())
 
     def action_page(self, name: str) -> None:
         if name == "inbox":
@@ -1016,7 +1108,7 @@ class LibrarianApp(App[Result | None]):
         self.action_quit_app()
 
     def action_quit_app(self) -> None:
-        if self.closing:
+        if self.closing or (isinstance(self.screen, AuditPage) and self.screen.fixing):
             return
         marked = self.inbox.marked() if self.inbox else 0
         if marked and not self.quit_armed:

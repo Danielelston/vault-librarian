@@ -77,7 +77,7 @@ class Ledger:
     # ---- writing -------------------------------------------------------
 
     def record(self, rel: str, how: str) -> None:
-        p = self.vault.root / rel
+        p = self.vault.resolve(rel)
         st = p.stat()
         with self._db() as db:
             db.execute(
@@ -145,7 +145,7 @@ class Ledger:
             gone = {rows[p][2]: p for p in rows if p not in seen}
             result = Scan(known=len(seen) - len(unknown))
             for rel in unknown:
-                old = gone.pop(body_sha(self.vault.root / rel), None) if gone else None
+                old = gone.pop(body_sha(self.vault.resolve(rel)), None) if gone else None
                 if old is None:
                     result.new.append(rel)
                     continue
@@ -166,12 +166,13 @@ class Ledger:
         ours = {
             e["dst"]
             for e in UndoLog.for_vault(self.vault).applied()
-            if (self.vault.root / e["dst"]).is_file()
+            if not self.vault.is_excluded(self.vault.root / e["dst"])
+            and (self.vault.root / e["dst"]).is_file()
         }
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
         count = 0
         for rel in indexable(self.vault):
-            p = self.vault.root / rel
+            p = self.vault.resolve(rel)
             st = p.stat()
             db.execute(
                 "INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?, ?, ?)",

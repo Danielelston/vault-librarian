@@ -17,6 +17,7 @@ import difflib
 import re
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -207,6 +208,11 @@ def duplicate_tags(tags_by_note: dict[str, list[str]]) -> list[Finding]:
 
 def report(vault: Vault) -> Report:
     """Check the backlog. Scans the ledger first (it starts the ledger on a first run)."""
+    with vault.inventory():
+        return _report(vault)
+
+
+def _report(vault: Vault) -> Report:
     ledger = Ledger.for_vault(vault)
     ledger.scan()
     backlog = set(ledger.paths(BACKLOG))
@@ -220,7 +226,7 @@ def report(vault: Vault) -> Report:
         rel = vault.rel(p)
         if "/" not in rel or rel.startswith("Inbox/"):
             continue
-        read[rel] = (p.read_text(encoding="utf-8"), vault.read_note(rel))
+        read[rel] = vault.read_source(rel)
         if rel in states and not read[rel][1].parse_error:  # not in the ledger: Inbox's first
             tags_by_note[rel] = as_tags(read[rel][1].meta.get("tags"))
     preferred = preferred_tags(tags_by_note)
@@ -249,7 +255,7 @@ def report(vault: Vault) -> Report:
     tags = duplicate_tags({r: t for r, t in tags_by_note.items() if t})
     for f in tags:  # a rename may touch notes with no other finding: remember their text too
         for rel in f.changes:
-            shas.setdefault(rel, sha256((vault.root / rel).read_text(encoding="utf-8")))
+            shas.setdefault(rel, sha256(read[rel][0]))
     return Report(
         notes=notes,
         tags=tags,
@@ -276,7 +282,12 @@ def merge(fixes: list[dict[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
 
 
 def apply(
-    vault: Vault, changes: dict[str, dict[str, Any]], checked: Report, batch: str | None = None
+    vault: Vault,
+    changes: dict[str, dict[str, Any]],
+    checked: Report,
+    batch: str | None = None,
+    *,
+    progress: Callable[[int], None] | None = None,
 ) -> list[tuple[str, str | None]]:
     """Write approved fixes, one undo batch, frontmatter only and in place. A note changed since
     it was checked is refused (its text no longer matches the report). A backlog note becomes
@@ -310,6 +321,8 @@ def apply(
                     else "not checked by this audit; refresh",
                 )
             )
+        if progress:
+            progress(len(out))
     return out
 
 

@@ -153,7 +153,8 @@ class IndexPage(Screen):
 
     @work(thread=True, exclusive=True, group="load")
     def load(self) -> None:
-        index, folders = stats.index_stats(self.vault), folder_tree(self.vault)
+        with self.vault.inventory():
+            index, folders = stats.index_stats(self.vault), folder_tree(self.vault)
         self.app.call_from_thread(self.show, index, folders)
 
     def show(self, index: stats.IndexStats, folders: dict[str, Folder]) -> None:
@@ -313,6 +314,7 @@ class IndexPage(Screen):
             if self.cancel.is_set():
                 raise Cancelled
 
+        idx = None
         try:
             with self.open_index() as idx:  # type: ignore[misc]
                 counts = idx.update(rebuild=rebuild, progress=progress)
@@ -326,7 +328,16 @@ class IndexPage(Screen):
         except Cancelled:
             message, severity = "Update cancelled; what was embedded is kept.", "warning"
         except Exception as exc:  # noqa: BLE001 - e.g. Ollama down or the model not pulled
-            message, severity = f"index update failed: {type(exc).__name__}: {exc}", "error"
+            path = getattr(idx, "failed_path", None)
+            where = (
+                f" for {path}"
+                if path and not self.vault.is_excluded(self.vault.root / path)
+                else ""
+            )
+            message, severity = (
+                f"index update failed{where}: {type(exc).__name__}: {exc}. Press u to retry.",
+                "error",
+            )
         self.app.call_from_thread(self._finished, message, severity)
 
     def _finished(self, message: str, severity: str) -> None:

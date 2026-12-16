@@ -37,7 +37,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from vault_librarian.activity import ActivityLog
-from vault_librarian.runner import AHEAD, NOW, Runner, Setup
+from vault_librarian.runner import AHEAD, ANSWER, NOW, Runner, Setup
 from vault_librarian.schemas import VaultFacts, check_dest, folder_check
 from vault_librarian.triage import (
     Step,
@@ -396,13 +396,15 @@ class EditScreen(ModalScreen[dict[str, Any] | None]):
 
 
 class InboxScreen(Screen):
+    PAGE_SIZE = 100
     DEFAULT_CSS = """
     InboxScreen #bar { height: 1; padding: 0 1; background: $panel; }
     InboxScreen #side { width: 42; border-right: solid $panel; }
     InboxScreen #queue { height: 1fr; }
     InboxScreen #tally { height: auto; padding: 1 1 0 1; border-top: solid $panel; }
     InboxScreen #review { padding: 0 1; }
-    InboxScreen #proposal { height: auto; max-height: 50%; padding-bottom: 1;
+    InboxScreen #proposal { height: auto; }
+    InboxScreen #changes { height: auto; max-height: 55%; padding-bottom: 1;
                             border-bottom: solid $panel; }
     InboxScreen #body { height: 1fr; }
     EditScreen { align: center middle; }
@@ -417,6 +419,8 @@ class InboxScreen(Screen):
     #error { height: auto; }
     """
     BINDINGS = [
+        Binding("left", "turn(-1)", "Previous 100", show=False),
+        Binding("right", "turn(1)", "Next 100", show=False),
         Binding("a", "answer('approve')", "Approve"),
         Binding("e", "edit", "Edit"),
         Binding("r", "answer('reject')", "Reject"),
@@ -441,9 +445,12 @@ class InboxScreen(Screen):
         self.vault = vault
         self.batch_id = batch  # not `batch`: Textual's Widget.batch() is a method it calls
         self.items = [Item(path, in_place=path in in_place) for path in targets]
+        self.setup = setup
         self.runner = Runner(setup)
-        self.facts = VaultFacts.from_vault(vault)  # the edit form's choices, read now (not code)
+        self._preview: tuple[str, str] | None = None
         self.current = 0
+        self.page_start = 0
+        self.explicit = False
         self.ready = False
         self.closing = False
         self.started = False
@@ -454,20 +461,30 @@ class InboxScreen(Screen):
     # ---- layout ------------------------------------------------------
 
     def compose(self) -> ComposeResult:
+        self._preview = None
         yield Static(self._bar(), id="bar")
         with Horizontal():
-            rows = [ListItem(Label(self._row(it)), id=f"n{i}") for i, it in enumerate(self.items)]
+            rows = self._rows(0)
+            for i in range(len(rows), min(len(self.items), self.PAGE_SIZE)):
+                row = ListItem(Label(""), id=f"n{i}", disabled=True)
+                row.display = False
+                rows.append(row)
             with Vertical(id="side"):
-                yield ListView(*rows, id="queue", initial_index=self.current)
+                yield ListView(*rows, id="queue", initial_index=self.current - self.page_start)
                 yield Static(self._tally(), id="tally")
             with Vertical(id="review"):
-                yield Static("", id="proposal")
+                with VerticalScroll(id="changes"):
+                    yield Static("", id="proposal")
+                yield Static(Text("Original note", style="bold cyan"), id="original")
                 with VerticalScroll(id="body"):
                     yield Markdown("", id="note")
         yield Footer()
 
     def _bar(self) -> Text:
         bar = page_bar("inbox", f"batch {self.batch_id} · {len(self.items)} note(s)")
+        if len(self.items) > self.PAGE_SIZE:
+            end = min(self.page_start + self.PAGE_SIZE, len(self.items))
+            bar.append(f" · ← {self.page_start + 1}–{end} →")
         if self.index_warning:
             bar.append(f"    ⚠ {self.index_warning} · 3 Index", "yellow")
         return bar
@@ -494,6 +511,9 @@ class InboxScreen(Screen):
 
     def on_screen_resume(self) -> None:
         self.check_index()
+        if self.shown:
+            self._schedule()
+            self._show()
 
     def start(self, app: App) -> None:
         """Start the graph thread (index, checkpoints). Safe before the page is first shown:
@@ -509,8 +529,6 @@ class InboxScreen(Screen):
     def on_mount(self) -> None:
         self.shown = True
         self.start(self.app)
-        for item in self.items:
-            self._refresh_row(item)
         self._show()
         self._schedule()
 
@@ -519,10 +537,64 @@ class InboxScreen(Screen):
         n = next((i for i, it in enumerate(self.items) if it.path == path), None)
         if n is None:
             return
-        if self.shown:
-            self.query_one("#queue", ListView).index = n
-        else:
-            self.current = n
+        self._select(n)
+
+    def _rows(self, start: int) -> list[ListItem]:
+        return [
+            ListItem(Label(self._row(it)), id=f"n{i}")
+            for i, it in enumerate(
+                self.items[self.page_start + start : self.page_start + self.PAGE_SIZE], start
+            )
+        ]
+
+    def arrivals(self, paths: list[str]) -> None:
+        """Append discoveries without invalidating current answers or queued jobs."""
+        if self.closing or self.explicit:
+            return
+        existing = {it.path: it for it in self.items}
+        before = len(self.items)
+        for path in paths:
+            if path not in existing:
+                self.items.append(Item(path, in_place=not path.startswith("Inbox/")))
+            elif existing[path].state == "parked":
+                item = existing[path]
+                item.state, item.message = "new", ""
+                self._refresh_row(item)
+        if self.shown and before != len(self.items):
+            queue = self.query_one("#queue", ListView)
+            if len(queue.children) < min(len(self.items), self.PAGE_SIZE):
+                # The labels of newly mounted rows are not queryable until the next tick.
+                queue.extend(self._rows(len(queue.children)))
+            else:
+                self._draw_page(queue)
+            self.query_one("#bar", Static).update(self._bar())
+            self.query_one("#tally", Static).update(self._tally())
+
+    def _draw_page(self, queue: ListView) -> None:
+        for i, row in enumerate(queue.children):
+            valid = self.page_start + i < len(self.items)
+            row.display = valid
+            row.disabled = not valid
+            if valid:
+                row.query_one(Label).update(self._row(self.items[self.page_start + i]))
+
+    def action_turn(self, direction: int) -> None:
+        start = self.page_start + direction * self.PAGE_SIZE
+        if 0 <= start < len(self.items):
+            self._select(start)
+
+    def _select(self, n: int) -> None:
+        offset = n // self.PAGE_SIZE * self.PAGE_SIZE
+        if not self.shown:
+            self.current, self.page_start = n, offset
+            return
+        queue = self.query_one("#queue", ListView)
+        if offset != self.page_start:
+            self.page_start = offset
+            self._draw_page(queue)
+            self.query_one("#bar", Static).update(self._bar())
+        queue.index = n - offset
+        self._move(n)
 
     def runner_ready(self, error: BaseException | None) -> None:
         if error is not None:
@@ -545,9 +617,32 @@ class InboxScreen(Screen):
     def _advance(self, graph, item: Item, answer: dict[str, Any] | None = None) -> Step:
         """Runs on the runner thread; the activity log is only ever written from there."""
         keep = item.path.rsplit("/", 1)[0] if item.in_place else None
-        return advance(
+        step = advance(
             graph, self.batch_id, item.path, answer, log=self.log_activity, keep_folder=keep
         )
+        # A snooze may expire while another proposal keeps this same batch open.
+        if answer is None and step.values.get("decision") == "park" and not self.explicit:
+            from datetime import datetime
+
+            from vault_librarian.intake import parked
+
+            if item.path not in parked(self.vault, datetime.now()):
+                forget(graph, self.batch_id, item.path)
+                step = advance(
+                    graph, self.batch_id, item.path, log=self.log_activity, keep_folder=keep
+                )
+        if answer and step.pending is None:
+            if step.values.get("decision") == "park":
+                from datetime import datetime
+
+                from vault_librarian.intake import park
+
+                park(self.vault, item.path, datetime.now())
+            elif step.values.get("decision") == "keep":
+                from vault_librarian.ledger import Ledger
+
+                Ledger.for_vault(self.vault).record(item.path, "in-place")
+        return step
 
     def _submit(self, item: Item, priority: int, fn) -> None:
         item.future = self.runner.submit(priority, fn)
@@ -564,10 +659,14 @@ class InboxScreen(Screen):
         if any(it.state == "proposing" for n, it in enumerate(self.items) if n != self.current):
             return
         ahead = next(
-            (n for n in range(self.current + 1, len(self.items)) if self.items[n].state == "new"),
+            (
+                n
+                for n in range(self.current + 1, len(self.items))
+                if self.items[n].state not in FINISHED and self.items[n].staged is None
+            ),
             None,
         )
-        if ahead is not None:
+        if ahead is not None and self.items[ahead].state == "new":
             self._start(ahead, AHEAD)
 
     def stepped(self, message: Stepped) -> None:
@@ -582,6 +681,8 @@ class InboxScreen(Screen):
         else:
             self._take(item, message.future.result())
         self._refresh_row(item)
+        if i != self.current and self.items[self.current].state == "working":
+            self._show()
         if i == self.current:
             if item.state in FINISHED:
                 self._next_open()
@@ -600,10 +701,7 @@ class InboxScreen(Screen):
         order = list(range(self.current + 1, len(self.items))) + list(range(self.current))
         for n in order:
             if self.items[n].state not in FINISHED and self.items[n].staged is None:
-                if self.shown:
-                    self.query_one("#queue", ListView).index = n
-                else:
-                    self.current = n
+                self._select(n)
                 return
 
     # ---- view --------------------------------------------------------
@@ -637,14 +735,24 @@ class InboxScreen(Screen):
             out.append(" · ".join(f"{n} {k}" for k, n in sorted(done.items())))
             out.append("\n")
         left = sum(1 for it in self.items if it.state not in FINISHED)
-        out.append(f"{left} of {len(self.items)} open", "dim")
+        working = [it for it in self.items if it.state == "working"]
+        if working:
+            running = sum(1 for it in working if it.future and it.future.running())
+            out.append(f"{len(working) - running} queued · {running} processing\n", "cyan")
+        total = len(self.items)
+        completed = total - left
+        filled = round(16 * completed / max(1, total))
+        out.append("━" * filled, "green")
+        out.append("─" * (16 - filled), "dim")
+        out.append(f"  {left} of {total} open", "dim")
         return out
 
     def _refresh_row(self, item: Item) -> None:
         if not self.shown:
             return
         i = self.items.index(item)
-        self.query_one(f"#n{i} Label", Label).update(self._row(item))
+        if self.page_start <= i < self.page_start + self.PAGE_SIZE:
+            self.query_one(f"#n{i - self.page_start} Label", Label).update(self._row(item))
         self.query_one("#tally", Static).update(self._tally())
         self.refresh_bindings()
 
@@ -654,15 +762,22 @@ class InboxScreen(Screen):
         item = self.items[self.current]
         out = Text.assemble((item.path, "bold"), "  ", (item.state, MARK[item.state][1]), "\n")
         if self.start_error:
-            out.append(self.start_error, "red")
+            out.append(self.start_error + " · Ctrl+R to retry", "red")
         elif not self.ready:
             out.append("starting: loading the index and model…", "cyan")
         elif item.state in ("new", "proposing"):
             out.append("proposing…", "cyan")
         elif item.state == "working":
-            out.append("working…", "cyan")
+            out.append(
+                "processing…" if item.future and item.future.running() else "submitted · queued",
+                "cyan",
+            )
         elif item.pending is not None:
             for line in pending_lines(item.pending):
+                if line.startswith("move  "):
+                    out.append("\nProposed changes\n", "bold cyan")
+                elif line.startswith("link 1 "):
+                    out.append("\nRelated notes\n", "bold cyan")
                 style = {"x": "red", "!": "yellow", "n": "cyan"}.get(line[:1], "")
                 out.append(line + "\n", style)
             if item.staged:
@@ -670,33 +785,51 @@ class InboxScreen(Screen):
                 out.append("   ctrl+s submits marked notes · same key again unmarks", "dim")
         else:
             out.append(item.message)
+            if item.state == "failed":
+                out.append(" · Ctrl+R to retry", "yellow")
         self.query_one("#proposal", Static).update(out)
         try:
             body = self.vault.read_note(item.path).body
         except Exception as exc:  # moved by an approve, or unreadable: say so, don't crash
             body = f"*(note not readable here: {exc})*"
-        self.query_one("#note", Markdown).update(body)
+        if self._preview != (item.path, body):
+            self.query_one("#changes", VerticalScroll).scroll_home(animate=False)
+            self.query_one("#body", VerticalScroll).scroll_home(animate=False)
+            self._preview = (item.path, body)
+            self.query_one("#note", Markdown).update(body)
         self.refresh_bindings()
 
     @on(ListView.Highlighted, "#queue")
     def _moved(self, event: ListView.Highlighted) -> None:
-        if event.list_view.index is None or event.list_view.index == self.current:
+        if event.list_view.index is not None:
+            self._move(self.page_start + event.list_view.index)
+
+    def _move(self, n: int) -> None:
+        if n == self.current or n >= len(self.items):
             return
         left = self.items[self.current]
         if left.state == "proposing" and left.future and left.future.cancel():
             left.state = "new"  # never started; frees the thread for the note now on screen
             self._refresh_row(left)
-        self.current = event.list_view.index
+        self.current = n
         self._show()
         self._schedule()
 
     # ---- actions -----------------------------------------------------
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if self.closing:
+            return False
+        if action == "turn":
+            return len(self.items) > self.PAGE_SIZE
         if action == "submit":
             return self.marked() > 0 or None
         if action == "rerun":
-            return bool(self.items) and self.items[self.current].state in RERUNNABLE or None
+            return (
+                bool(self.start_error)
+                or (bool(self.items) and self.items[self.current].state in RERUNNABLE)
+                or None
+            )
         if not self.items:
             return False
         item = self.items[self.current]
@@ -754,18 +887,9 @@ class InboxScreen(Screen):
         """Send every marked note's answer, in queue order. Approves are applied now. A park is
         recorded (the note is not touched) and leaves the batch; keep as is records a note made in
         place as reviewed where it is, without writing to it. Neither reaches `apply`."""
-        from datetime import datetime
-
-        from vault_librarian.intake import park
-        from vault_librarian.ledger import Ledger
-
         for item in self.items:
             if item.staged and item.state in WAITING:
                 action, item.staged = item.staged, None
-                if action == "park":
-                    park(self.vault, item.path, datetime.now())
-                elif action == "keep":
-                    Ledger.for_vault(self.vault).record(item.path, "in-place")
                 self._send(item, {"action": action})
         self.app.quit_armed = False
         self._show()
@@ -773,6 +897,13 @@ class InboxScreen(Screen):
     def action_rerun(self) -> None:
         """Forget this note's proposal in the batch and ask the model again (re-reads the note)."""
         item = self.items[self.current]
+        if self.start_error:
+            self.runner = Runner(self.setup)
+            self.start_error = None
+            self.started = False
+            self.start(self.app)
+            self._show()
+            return
         if item.state not in RERUNNABLE:
             return
         item.staged, item.pending, item.message = None, None, ""
@@ -790,7 +921,7 @@ class InboxScreen(Screen):
 
     def action_edit(self) -> None:
         item = self.items[self.current]
-        if item.state not in WAITING:
+        if item.state not in WAITING or item.pending is None:
             return
 
         def done(edits: dict[str, Any] | None) -> None:
@@ -798,12 +929,15 @@ class InboxScreen(Screen):
                 item.staged = None  # a changed proposal needs a fresh decision
                 self._send(item, {"action": "edit", "edits": edits})
 
-        self.app.push_screen(EditScreen(item.pending, self.facts, self.vault), done)
+        self.app.push_screen(
+            EditScreen(item.pending, VaultFacts.from_vault(self.vault), self.vault), done
+        )
 
     def _send(self, item: Item, answer: dict[str, Any]) -> None:
         item.state, item.answered = "working", True
-        self._submit(item, NOW, lambda g: self._advance(g, item, answer))
-        self._show()
+        self._submit(item, ANSWER, lambda g: self._advance(g, item, answer))
+        if answer["action"] == "edit":
+            self._show()
 
     def result(self) -> Result:
         result = Result(self.batch_id)

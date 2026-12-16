@@ -89,3 +89,16 @@ def test_reads_do_not_modify_the_vault(vault):
     vault.conventions()
     after = {p: p.stat().st_mtime_ns for p in FIXTURE.rglob("*") if p.is_file()}
     assert before == after
+
+
+def test_inbox_has_no_discovery_limit_and_inventory_expires(tmp_path):
+    root = tmp_path / "Inbox"
+    root.mkdir()
+    for i in range(201):
+        (root / f"{i}.md").touch()
+    vault = Vault(tmp_path)
+    with vault.inventory():
+        assert len(vault.inbox()) == 201
+        assert list(vault.iter_dirs()) == [root]
+    (root / "later.md").touch()
+    assert len(vault.inbox()) == 202

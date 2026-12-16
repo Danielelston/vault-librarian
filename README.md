@@ -150,6 +150,7 @@ All commands:
 | `inbox [PATHS]` | **yes, with approval** | The terminal UI on its Inbox page. `--batch ID` resumes a batch (`tui` is the old name) |
 | `triage [PATHS]` | **yes, with approval** | Propose, ask, apply at a line prompt. `--batch ID` resumes a paused batch |
 | `undo` | yes | Reverse the last change (`--last N`, `--batch ID`). The UI's History page does the same |
+| `compact` | state only | Preview old completed threads. Use `--days 90` to set the age and `--apply` to remove intermediate checkpoints |
 | `history` | no | Applied and undone changes (the UI's History page shows them by batch) |
 | `index` | state only | Build or update the related-notes embedding index |
 | `eval` | no | Score the agent on notes you have already filed |
@@ -297,6 +298,11 @@ those copies for later edits and restore them manually to an allowed location if
 remove recovery copies while an editor might still have an original file open. Recovery storage grows
 with changes; back it up and prune only after you have reconciled versions and no longer need them.
 
+Run `vlib compact` to preview how many threads finished over 90 days ago and still have
+intermediate checkpoints. `vlib compact --apply` removes those steps and keeps the final checkpoint, paused
+work, older records without completion markers and the entire undo log. SQLite can reuse the
+space internally. The database file may stay the same size.
+
 An incomplete final undo-log append produces a warning while earlier history stays available. Before
 the next append, its exact bytes are preserved in `undo-torn-*.json`. Corruption in a complete or middle
 record stops recovery with a line number. Keep the original log and repair a separate copy by comparing
@@ -338,6 +344,10 @@ needs attention and never calls the model, so it opens at once (about 0.6 s on t
 While home is shown, the Inbox page opens its index and checkpoints in the background, so `1` is quick.
 Nothing is proposed until you open it.
 
+Press **?** for keyboard shortcuts. Home refreshes the active queue when you return or press
+**r**, including new arrivals and unparked notes. A session opened with explicit paths keeps its
+original selection. Submit or unmark decisions before switching batches.
+
 ### Inbox page
 
 The Inbox page (`1`, or `librarian inbox` to go straight there) is where notes are filed. Notes are listed
@@ -350,6 +360,8 @@ Approving a note, submitting, then undoing it from History:
 
 ![Animation: mark a note approved, submit with ctrl+s, see it applied, then undo it from the History page](https://raw.githubusercontent.com/Danielelston/vault-librarian/main/docs/media/file-and-undo.gif)
 
+- **Large queues** show 100 notes at a time. Use **←** and **→** to switch pages. Marks and the
+  open count cover the whole queue. The Inbox has no discovery limit.
 - **Answers are marked first, then submitted.** `a` approve, `r` reject, `s` skip, `p` park and (for a
   note made in place) `k` keep as is mark the note and move to the next one. Nothing is sent until you
   press **`ctrl+s`**, which submits every marked note. Until then you can change your mind: the same key again unmarks, and another key replaces the mark.
@@ -367,15 +379,20 @@ Approving a note, submitting, then undoing it from History:
 - **The next note is proposed while you read this one**, so you usually don't wait for the model.
   Proposing never writes; only an approve does. One note at a time is proposed ahead.
 - **Quit** (`q`, from any page) asks for a second `q` if notes are marked but not submitted. It waits
-  for a step already running, then pauses the batch and prints the `librarian inbox --batch ID` that
-  resumes it (or open the UI and press `1`). `triage --batch ID` resumes the same batch at the prompt.
+  for a step already running and all submitted decisions, then pauses the batch and prints
+  the `librarian inbox --batch ID` that resumes it (or open the UI and press `1`). `triage --batch ID` resumes the same batch at the prompt.
 
 It runs local models only. The Inbox page never writes: it sends your answers to the same approval graph
 as `triage`, so the safety rules above hold unchanged.
 
+If startup fails, **Ctrl+R** retries setup. After a model interruption, check History before
+retrying the selected proposal with **Ctrl+R** or `librarian triage --batch ID --retry`.
+The retry starts a new proposal and requires approval again.
+
 ### History page
 
-The History page (`2`) lists every applied change from the undo log, grouped by batch, newest first.
+The History page (`2`) groups changes by batch, newest first. If you exclude a folder later,
+changes involving that folder are hidden. The original recovery records stay in the undo log.
 Undone changes stay listed, struck through. The panel on the right shows the highlighted change: where
 the note came from and went, the frontmatter it changed (before → after) and the Related links it added.
 
@@ -401,7 +418,8 @@ that appeared (or went) since the last update.
 
 - **`u`** updates the index with a progress bar, embedding only what changed. It is the same update as
   `librarian index`. **`c`** cancels after the note being embedded; what was embedded is kept, and the
-  next update carries on. **`R`** rebuilds from scratch after asking.
+  next update carries on. If embedding fails, the alert identifies the note. Press **`u`** to
+  retry. **`R`** rebuilds from scratch after asking.
 - **The folder tree** on the right is the folder list the agent is shown, with a note count for each
   folder (subfolders included). The panel under it shows the folder's `type` hint (the mix of types the
   agent sees for it), or the types below it when it holds none itself. **`/`** filters the tree.
@@ -429,6 +447,7 @@ up once, with a fix that renames the less used spelling everywhere.
 
 - `✎` marks a fix the facts decide; **`enter`** applies it (on a note row, every such fix for the note).
   **`space`** marks fixes and **`ctrl+s`** applies everything marked as one batch.
+  The top bar counts processed notes. Navigation and quit resume when the batch finishes.
 - `?` marks a finding only you can decide, such as which `type` a note should have: **`e`** sets the
   type and tags by hand.
 - **`k`** keeps a note as it is: it is recorded as audited and no longer flagged. Nothing in the note
@@ -639,3 +658,10 @@ personal details in the repo) are in [`AGENTS.md`](https://github.com/Danielelst
 ## License
 
 MIT. See [LICENSE](https://github.com/Danielelston/vault-librarian/blob/main/LICENSE).
+
+
+### Offline performance check
+
+`uv run python scripts/benchmark.py` measures a ledger and index refresh, five link lookups
+and warm vector search on 1,000 and 10,000 synthetic notes in temporary directories.
+It uses fixed vectors and never loads your configuration. Pass other sizes as arguments.
